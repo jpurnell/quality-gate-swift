@@ -105,6 +105,10 @@ let package = Package(
             targets: ["DependencyAdvisory"]
         ),
         .library(
+            name: "DisclosureAuditor",
+            targets: ["DisclosureAuditor"]
+        ),
+        .library(
             name: "SubmoduleAuditor",
             targets: ["SubmoduleAuditor"]
         ),
@@ -729,6 +733,20 @@ let package = Package(
         ),
 
         .target(
+            name: "DisclosureAuditor",
+            dependencies: [
+                .product(name: "QualityGateLogging", package: "quality-gate-types"),
+                .product(name: "ProcessKernel", package: "swift-process-kernel"),
+                "QualityGateCore"]
+        ),
+        .testTarget(
+            name: "DisclosureAuditorTests",
+            dependencies: [
+                "DisclosureAuditor", "QualityGateCore",
+                .product(name: "ProcessKernel", package: "swift-process-kernel")]
+        ),
+
+        .target(
             name: "SubmoduleAuditor",
             dependencies: [
                 .product(name: "QualityGateLogging", package: "quality-gate-types"),
@@ -1276,6 +1294,7 @@ let package = Package(
                 "IndexStoreInfra",
                 "BoundedIOAuditor",
                 "LivenessAuditor",
+                "DisclosureAuditor",
                 "QualityGateCore",
                 "NarrativeCore",
                 "GateCI",

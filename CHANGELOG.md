@@ -1,5 +1,13 @@
 ## [Unreleased]
 
+### Added
+
+- **`disclosure`, a checker for what a repository could not publish** (proposal `AnyRepositoryCouldGoPublicToday.md`, step 1 of 3: the read-only half). Four structural rules need no list: `disclosure.companion-content` (a tracked top-level `project/`, `HANDOFF.md`, `MIGRATION_REPORT.md`, `CLAUDE.local.md`, `.claude/settings.local.json`), `disclosure.private-address` (RFC 1918, tailnet, link-local; documentation ranges, loopback and version strings are not findings), `local-hostname` (under `disclosure.`) (`.local`; Swift members named `local` are not), and `disclosure.derived` (this machine's account as a home path, host names, ssh aliases, interface addresses and committing identities, derived at run time and never stored). `disclosure.term` reads a terms file kept outside the repository (`QG_DISCLOSURE_TERMS`, `disclosure.termsPath`, `~/.config/quality-gate/disclosure-terms`). A finding is a class and a place; `DisclosureFinding` has no field that could hold the match, and a test serialises every output and asserts no planted value appears.
+- **`disclosure:` configuration block**, default `enforcement: off`, so no existing repository's gate changes. `advisory` reports warnings, `enforce` fails. The block takes paths and levels, never values: a `terms:` list is a configuration error that does not echo it. An `allow` entry needs a reason and is itself reported at note severity.
+- **`quality-gate disclosure --flip-readiness`** scans the tree and all of history and exits 0 (flippable), 1 (not) or 2 (could not tell: a source such as the terms file or the owner's identity was absent, or the clone is shallow, and nothing was found). It names, per class, the counts and the first commit that introduced it. In CI the derived set is empty and the verdict is `unknown`, never a false `flippable`.
+- **`quality-gate disclosure --fleet [--root <dir>] [--report <file>]`** surveys every repository under a directory, read-only, and sorts them into tiers (C flippable, B tree edit, A history rewrite, X cannot assess), with dependents counted from `Package.swift`. A shallow clone is X, never C. `--report` refuses a path inside a surveyed repository.
+- New module `DisclosureAuditor` (with a DocC catalogue and `DisclosureGuide`).
+
 ## [3.12.0] - 2026-11-28
 
 ### Added

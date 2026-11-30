@@ -1,0 +1,81 @@
+# Any repository could go public today
+
+The standing property this checker protects, and how to read what it says.
+
+## Overview
+
+The usual way to publish a private repository is a preparation step: read everything, cut files, export a snapshot. That step
+has been taken three different ways, was improvised each time, and let things through each time. The position behind this
+module is that there should be no preparation step. Information that cannot be published should never reach even a private
+repository, so flipping a repository to public needs no work.
+
+That is a property to *check on every commit*, not a state to reach before a release.
+
+## Where each kind of information lives
+
+| You need to write down | It goes in |
+|---|---|
+| Why a feature exists, who asked, the plan | the companion repository `<name>-project`, private, with `project/` git-ignored here |
+| Hostnames, addresses, deployment steps | an ops repository, or the companion |
+| The words that must not appear | a terms file outside the repository (`disclosure.termsPath`) |
+| A credential | the Keychain |
+| A path to a sibling repository | a relative path |
+| An address in documentation | a reserved documentation address (192.0.2.0/24, 198.51.100.0/24, 203.0.113.0/24) |
+
+## What the checker needs no list for
+
+Four rules are structural: they look at a path or a line and nothing else.
+
+- `disclosure.companion-content`: a tracked top-level `project/`, `HANDOFF.md`, `MIGRATION_REPORT.md`, `CLAUDE.local.md` or
+  `.claude/settings.local.json`.
+- `disclosure.private-address`: an RFC 1918, tailnet (carrier-grade NAT) or link-local address. Documentation ranges and loopback
+  are fine, and a version string such as `10.0.1.5.2` is not an address.
+- `local-hostname` (under `disclosure.`): a `.local` name. Swift members named `local` are not host names.
+- `disclosure.derived`: a value this machine says is its own. The account is matched as a home path
+  (`/Users/<account>`), never as a bare name, because the owner's public login appears in every repository URL.
+
+`disclosure.term` needs a terms file. It lives outside the repository, because a list of the names being hidden, committed to
+the repository they are hidden from, is the index an attacker would look for first.
+
+## Three levels, off by default
+
+```yaml
+disclosure:
+  enforcement: advisory   # off | advisory | enforce
+  termsPath: ../Thing-project/disclosure-terms.txt
+```
+
+`off` is the default for every existing repository: the checker does not run in the gate, though the questions the owner asks
+still work. `advisory` reports warnings and never fails. `enforce` makes findings errors. A repository moves
+`off`, `advisory`, `enforce`. The coverage note states the level on every run, so a repository left on `off` reads as off and
+not as a green result.
+
+## Reading a verdict
+
+`quality-gate disclosure --flip-readiness` exits 0, 1 or 2.
+
+- **flippable** (0): nothing found, and every source the run was configured to consult answered.
+- **not flippable** (1): something was found. It names each class, how many places and commits, and the first commit that
+  introduced it, which turns remediation into a decision instead of archaeology.
+- **unknown** (2): nothing was found, but a source could not be consulted: no terms file, a machine that cannot say who its
+  owner is, a shallow clone. A run that could not look is not a run that looked and found nothing, so this is never
+  reported as flippable.
+
+## The fleet survey
+
+`quality-gate disclosure --fleet` surveys every repository under a directory, one after another, and writes nothing inside
+any of them. Each lands in a tier:
+
+- **C**: flippable today.
+- **B**: the tree has findings and every commit carrying one is unpushed, so an ordinary commit or a local rewrite fixes it.
+- **A**: published history carries findings; the remedy is a rewrite into a new repository.
+- **X**: cannot be assessed (a shallow clone, no commits, a source that was absent). Never counted as clean.
+
+A repository with no remote has no knowable "unpushed", so its history counts as published.
+
+## What it cannot do
+
+It finds the names it is told or can derive. A client's name nobody put in the terms file passes. The derived set depends on
+the machine, so a run in CI, which is not the owner's machine, derives nothing and says so rather than reporting a clean
+tree. And there is no `--fix`: a person decides what each finding means, because an automatic replacement would need the
+very term it is hiding and would write it into the history.

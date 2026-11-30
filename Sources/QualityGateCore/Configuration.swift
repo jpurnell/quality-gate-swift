@@ -2245,6 +2245,9 @@ public struct Configuration: Sendable, Codable, Equatable {
     /// What a release requires of its soak — see ``SoakConfig``. Requires nothing unless a package opts in.
     public var soak: SoakConfig
 
+    /// How the `disclosure` checker behaves — see ``DisclosureConfig``. `off` unless a repository opts in.
+    public var disclosure: DisclosureConfig
+
     /// Per-checker configuration for ConsistencyChecker (IJS).
     public var consistency: ConsistencyCheckerConfig
 
@@ -2362,6 +2365,7 @@ public struct Configuration: Sendable, Codable, Equatable {
         xcodeBuild: XcodeBuildCheckerConfig = .default,
         budgets: CheckerBudgetsConfig = .default,
         soak: SoakConfig = .default,
+        disclosure: DisclosureConfig = .default,
         consistency: ConsistencyCheckerConfig = .default,
         ijs: IJSConfig = .default,
         complexity: ComplexityAnalyzerConfig = .default,
@@ -2423,6 +2427,7 @@ public struct Configuration: Sendable, Codable, Equatable {
         self.xcodeBuild = xcodeBuild
         self.budgets = budgets
         self.soak = soak
+        self.disclosure = disclosure
         self.consistency = consistency
         self.ijs = ijs
         self.complexity = complexity
@@ -2478,6 +2483,7 @@ public struct Configuration: Sendable, Codable, Equatable {
             // exists to end, so this one error keeps its type and stops the run.
             if let refusal = Self.budgetRefusal(in: error) { throw refusal }
             if let refusal = Self.refusal(of: SoakConfig.Invalid.self, in: error) { throw refusal }
+            if let refusal = Self.refusal(of: DisclosureConfig.Invalid.self, in: error) { throw refusal }
             throw QualityGateError.configurationError(Self.describe(decodingFailure: error))
         }
     }
@@ -2558,6 +2564,8 @@ public struct Configuration: Sendable, Codable, Equatable {
             throw refusal
         } catch let refusal as SoakConfig.Invalid {
             throw refusal
+        } catch let refusal as DisclosureConfig.Invalid {
+            throw refusal
         } catch {
             throw QualityGateError.configurationError("Failed to read config: \(error.localizedDescription)")
         }
@@ -2608,6 +2616,7 @@ extension Configuration {
         case xcodeBuild
         case budgets
         case soak
+        case disclosure
         case consistency
         case ijs
         case complexity
@@ -2710,6 +2719,7 @@ extension Configuration {
         xcodeBuild = try container.decodeIfPresent(XcodeBuildCheckerConfig.self, forKey: .xcodeBuild) ?? .default
         budgets = try container.decodeIfPresent(CheckerBudgetsConfig.self, forKey: .budgets) ?? .default
         soak = try container.decodeIfPresent(SoakConfig.self, forKey: .soak) ?? .default
+        disclosure = try container.decodeIfPresent(DisclosureConfig.self, forKey: .disclosure) ?? .default
         consistency = try container.decodeIfPresent(ConsistencyCheckerConfig.self, forKey: .consistency) ?? .default
         ijs = try container.decodeIfPresent(IJSConfig.self, forKey: .ijs) ?? .default
         // One property on Configuration; merged from the top level and every nested section that checks its own

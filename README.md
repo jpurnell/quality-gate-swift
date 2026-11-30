@@ -216,8 +216,8 @@ Per-checker sample counts and false-positive rates, with every override classifi
 - **Modular** — every checker an independent SPM module with its own test target and DocC catalogue, so you can depend on one without the rest
 
 <!-- generated:scale -->
-- **128 targets** — 64 source, 64 test
-- **51 registered checkers**
+- **130 targets** — 65 source, 65 test
+- **52 registered checkers**
 <!-- /generated:scale -->
 
 - **Structured output** — terminal, JSON, SARIF 2.1.0, and Xcode Build Phase format
@@ -269,6 +269,7 @@ swift package plugin quality-gate
 | `dependency-advisory` | DependencyAdvisory | Pinned dependency versions a published security advisory (OSV / GitHub Advisory Database) says are vulnerable, matched offline against a dated snapshot |
 | `dependency-advisory-freshness` | DependencyAdvisory | Advisory snapshot older than its stated maximum age — the pins were checked only against advisories known on that date (never gates by default) |
 | `dependency-advisory-drift` | DependencyAdvisory | Advisories live OSV lists for a pinned version that the snapshot lacks; skipped, with the count of pins not checked, when OSV is unreachable (opt-in, never gates by default) |
+| `disclosure` | DisclosureAuditor | Companion content, private addresses, host names and owner identity in tracked files |
 | `stochastic-determinism` | StochasticDeterminismAuditor | Unseeded randomness in production code |
 | `temporal-determinism` | TemporalDeterminismAuditor | Wall-clock nondeterminism: simulated sources stamping `.now`, and tests asserting on measured elapsed wall-clock time |
 | `gpu-safety` | GPUSafetyAuditor | Metal kernels that index by thread id with no bound, and dispatches that round up — the conditions for silent out-of-bounds reads and writes |

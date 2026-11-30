@@ -40,6 +40,7 @@ public enum ConfigurationExclusions {
         "logging.allowedSilentTryFunctions",
         "dependencyAudit.allowBranchPins",
         "submoduleAudit.allowedPackages",
+        "disclosure.allow",
         "fpSafety.allowedFiles",
         "stochasticDeterminism.exemptFunctions", "stochasticDeterminism.exemptFiles",
         "temporalDeterminism.exemptFunctions", "temporalDeterminism.exemptFiles",
@@ -178,6 +179,11 @@ public enum ConfigurationExclusions {
                 configured: configuration.submoduleAudit.allowedPackages,
                 builtIn: defaults.submoduleAudit.allowedPackages),
             ListKey(
+                property: "disclosure.allow", form: "disclosure.allow",
+                meaning: "disclosure findings in these files are not reported",
+                configured: configuration.disclosure.allow.map(\.path),
+                builtIn: defaults.disclosure.allow.map(\.path)),
+            ListKey(
                 property: "fpSafety.allowedFiles", form: "fpSafety.allowedFiles",
                 meaning: "floating-point findings in these files are not reported",
                 configured: configuration.fpSafety.allowedFiles, builtIn: defaults.fpSafety.allowedFiles),
@@ -308,7 +314,7 @@ public enum ConfigurationExclusions {
         "security.atsAllowedInsecureDomains", "security.containmentCheckers", "logging.projectType",
         "logging.allowedSilentTryFunctions", "dependencyAudit.allowBranchPins",
         "dependencyAudit.additionalKnownModules", "submoduleAudit.allowedPackages",
-        "fpSafety.allowedFiles", "fpSafety.checkDivisionGuards",
+        "disclosure.allow", "fpSafety.allowedFiles", "fpSafety.checkDivisionGuards",
         "stochasticDeterminism.exemptFunctions", "stochasticDeterminism.exemptFiles",
         "temporalDeterminism.exemptFunctions", "temporalDeterminism.exemptFiles",
         "temporalDeterminism.exemptTypes",

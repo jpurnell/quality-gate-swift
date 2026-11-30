@@ -27,6 +27,7 @@ import ContextAuditor
 import DependencyAuditor
 import DependencyAdvisory
 import SubmoduleAuditor
+import DisclosureAuditor
 import ReleaseReadinessAuditor
 import FloatingPointSafetyAuditor
 import StochasticDeterminismAuditor
@@ -71,7 +72,7 @@ struct QualityGateCLI: AsyncParsableCommand {
         commandName: "quality-gate",
         abstract: "Run automated quality checks on a Swift project.",
         version: "3.12.0",
-        subcommands: [Calibrate.self, TelemetryPush.self, GeneratePulse.self, GenerateNarrative.self, Dashboard.self, GenerateManifest.self, MigrateCorpusIdentity.self, ReindexCorpus.self, Doctor.self, BuildInfo.self, ConfigCommand.self, Orient.self, CICommand.self, Adopt.self, ImportSwiftLint.self, ReVerify.self, RelativizeBaseline.self, CorpusdToken.self, Compliance.self, StandardsWatchCommand.self, Clean.self, Release.self, AdvisoriesCommand.self, Soak.self]
+        subcommands: [Calibrate.self, TelemetryPush.self, GeneratePulse.self, GenerateNarrative.self, Dashboard.self, GenerateManifest.self, MigrateCorpusIdentity.self, ReindexCorpus.self, Doctor.self, BuildInfo.self, ConfigCommand.self, Orient.self, CICommand.self, Adopt.self, ImportSwiftLint.self, ReVerify.self, RelativizeBaseline.self, CorpusdToken.self, Compliance.self, StandardsWatchCommand.self, Clean.self, Release.self, AdvisoriesCommand.self, Soak.self, Disclosure.self]
     )
 
     @Option(name: .shortAndLong, help: "Output format (terminal, json, sarif, xcode)")
@@ -218,6 +219,7 @@ struct QualityGateCLI: AsyncParsableCommand {
             AdvisoryFreshnessChecker(),
             AdvisoryDriftChecker(),
             SubmoduleAuditor(),
+            DisclosureChecker(),
             ReleaseReadinessAuditor(pushedRefs: pushedRefs),
             FloatingPointSafetyAuditor(),
             FallbackAuditor(),
