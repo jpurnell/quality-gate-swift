@@ -32,7 +32,7 @@ class QualityGate < Formula
   desc "Static analysis for Swift 6 on SwiftSyntax and the index store"
   homepage "https://github.com/jpurnell/quality-gate-swift"
   license "MIT"
-  version "3.12.0"
+  version "3.13.0"
 
   # The package declares `.macOS(.v15)`. On macOS 14 it builds and then dies at launch with a
   # dyld error, so the floor is stated here rather than discovered by a user.
@@ -50,13 +50,13 @@ class QualityGate < Formula
   # The tag carries a `v`, `version` does not, and the filename carries neither. All three
   # appear below on purpose; getting one wrong is a 404 at install time.
   on_arm do
-    url "https://github.com/jpurnell/quality-gate-swift/releases/download/v3.12.0/quality-gate-macos-arm64.tar.gz"
-    sha256 "3142e9082028b90a23b2524a3e33bbb48bfacc77a4a1734a9ab6c202d04d6147"
+    url "https://github.com/jpurnell/quality-gate-swift/releases/download/v3.13.0/quality-gate-macos-arm64.tar.gz"
+    sha256 "ab1e090aa10489acc35d0be8e75823eadd845172ee224a567f605e40e78f5263"
   end
 
   on_intel do
-    url "https://github.com/jpurnell/quality-gate-swift/releases/download/v3.12.0/quality-gate-macos-x86_64.tar.gz"
-    sha256 "70212769572a697b7d2d685ab467a61b6c20054a96b572ce73b44bb51a5b55c3"
+    url "https://github.com/jpurnell/quality-gate-swift/releases/download/v3.13.0/quality-gate-macos-x86_64.tar.gz"
+    sha256 "77016f4e03d54e17f9110b3b06fa4c6965bdcf24b706f4f7a67e8d073747c3f2"
   end
 
   def install
