@@ -1,5 +1,9 @@
 ## [Unreleased]
 
+### Fixed
+
+- **`quality-gate soak seal` reads a samples file that opens with more than one comment line.** The reader accepted exactly one, `# architecture: <arch>`, and only as the first line; any other leading `#` line made it fail with `missingColumn("t")`, because it took that line for the column header. It now reads `# architecture:` wherever it sits among the leading comment lines and skips the rest, so a producer can label a file (SwiftSoakKit writes `# sampling: quiescent` or `# sampling: continuous`) without the shipped gate refusing it. A `#` line after the header is still a malformed row, and a row error still counts the comment lines in its line number. No change to a file with one comment line or none.
+
 ## [3.16.0] - 2026-12-09
 
 ### Added

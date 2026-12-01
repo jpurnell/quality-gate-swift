@@ -129,6 +129,32 @@ struct SoakSamplesFileTests {
         #expect(file.samples == [SoakSample(t: 22.2, footprintMB: 9.68, descriptors: 11)])
     }
 
+    @Test("further leading comment lines are skipped, in any order, and the architecture is still found")
+    func leadingComments() throws {
+        let after = try SoakSamplesFile.parse(
+            "# architecture: x86_64\n# sampling: quiescent\nt,footprintMB,descriptors,drained\n22.2,9.68,11,1\n")
+        #expect(after.architecture == "x86_64")
+        #expect(after.samples == [SoakSample(t: 22.2, footprintMB: 9.68, descriptors: 11)])
+
+        let before = try SoakSamplesFile.parse("# sampling: continuous\n# architecture: arm64\nt,footprintMB,descriptors\n1,2,3\n")
+        #expect(before.architecture == "arm64")
+        #expect(before.samples.count == 1)
+
+        let unknown = try SoakSamplesFile.parse("# produced-by: something-new\nt,footprintMB,descriptors\n1,2,3\n")
+        #expect(unknown.architecture == nil)
+        #expect(unknown.samples.count == 1)
+    }
+
+    @Test("a row error still counts the comment lines, and a comment after the header is a bad row")
+    func commentLinesAndLineNumbers() {
+        #expect(throws: SoakSamplesFile.ParseError.badRow(line: 5)) {
+            try SoakSamplesFile.parse("# architecture: x86_64\n# sampling: quiescent\nt,footprintMB,descriptors\n1,2,3\n4,x,6\n")
+        }
+        #expect(throws: SoakSamplesFile.ParseError.badRow(line: 3)) {
+            try SoakSamplesFile.parse("t,footprintMB,descriptors\n1,2,3\n# a comment\n")
+        }
+    }
+
     @Test("a missing column, a malformed row and an oversized file are errors, not crashes")
     func malformed() {
         #expect(throws: SoakSamplesFile.ParseError.missingColumn("descriptors")) { try SoakSamplesFile.parse("t,footprintMB\n1,2\n") }

@@ -180,7 +180,7 @@ public enum SoakJudgement {
 }
 
 /// The samples file a harness writes and `quality-gate soak seal` reads: `t,footprintMB,descriptors`, further columns
-/// ignored, with an optional first line `# architecture: <arch>`.
+/// ignored, with optional comment lines before the header: `# architecture: <arch>` is read, any other `#` line is skipped.
 public enum SoakSamplesFile {
 
     /// The most samples a file may hold. A soak of days at 30 s is under this; more is a malformed file.
@@ -214,10 +214,15 @@ public enum SoakSamplesFile {
         var lines = text.split(whereSeparator: \.isNewline).map(String.init)
         var architecture: String?
         var offset = 0
-        if let first = lines.first, first.hasPrefix(marker) {
-            architecture = first.dropFirst(marker.count).trimmingCharacters(in: .whitespaces)
+        // Comment lines before the column header, in any order. The architecture one is read; the rest (a
+        // producer's `# sampling:` label, say) are skipped, so a file with a line this version does not know
+        // is still a file it can read.
+        while let first = lines.first, first.hasPrefix("#") {
+            if first.hasPrefix(marker) {
+                architecture = first.dropFirst(marker.count).trimmingCharacters(in: .whitespaces)
+            }
             lines.removeFirst()
-            offset = 1
+            offset += 1
         }
         guard let header = lines.first else { throw ParseError.missingColumn(required[0]) }
         let names = header.split(separator: ",", omittingEmptySubsequences: false).map { $0.trimmingCharacters(in: .whitespaces) }
