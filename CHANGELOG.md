@@ -1,5 +1,7 @@
 ## [Unreleased]
 
+## [3.13.0] - 2026-11-30
+
 ### Added
 
 - **`disclosure`, a checker for what a repository could not publish** (proposal `AnyRepositoryCouldGoPublicToday.md`, step 1 of 3: the read-only half). Four structural rules need no list: `disclosure.companion-content` (a tracked top-level `project/`, `HANDOFF.md`, `MIGRATION_REPORT.md`, `CLAUDE.local.md`, `.claude/settings.local.json`), `disclosure.private-address` (RFC 1918, tailnet, link-local; documentation ranges, loopback and version strings are not findings), `local-hostname` (under `disclosure.`) (`.local`; Swift members named `local` are not), and `disclosure.derived` (this machine's account as a home path, host names, ssh aliases, interface addresses and committing identities, derived at run time and never stored). `disclosure.term` reads a terms file kept outside the repository (`QG_DISCLOSURE_TERMS`, `disclosure.termsPath`, `~/.config/quality-gate/disclosure-terms`). A finding is a class and a place; `DisclosureFinding` has no field that could hold the match, and a test serialises every output and asserts no planted value appears.
@@ -4769,7 +4771,8 @@ First pinned binary release (arm64/x86_64, for quality-gate-action). Contains ev
 - Guide document covering vision, design philosophy, architecture, and integration patterns
 
 <!-- generated:changelog-links -->
-[Unreleased]: https://github.com/jpurnell/quality-gate-swift/compare/v3.12.0...HEAD
+[Unreleased]: https://github.com/jpurnell/quality-gate-swift/compare/v3.13.0...HEAD
+[3.13.0]: https://github.com/jpurnell/quality-gate-swift/compare/v3.12.0...v3.13.0
 [3.12.0]: https://github.com/jpurnell/quality-gate-swift/compare/v3.11.1...v3.12.0
 [3.11.1]: https://github.com/jpurnell/quality-gate-swift/compare/v3.11.0...v3.11.1
 [3.11.0]: https://github.com/jpurnell/quality-gate-swift/compare/v3.10.0...v3.11.0
