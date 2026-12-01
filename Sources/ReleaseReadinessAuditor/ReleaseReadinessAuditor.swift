@@ -51,7 +51,9 @@ public struct ReleaseReadinessAuditor: QualityChecker, Sendable {
 
     /// Creates a new release readiness auditor.
     ///
-    /// - Parameter pushedRefs: The refs being pushed, or `nil` outside a push boundary.
+    /// - Parameters:
+    ///   - pushedRefs: The refs being pushed, or `nil` outside a push boundary.
+    ///   - now: The clock, for judging the age of a soak.
     public init(pushedRefs: [PushedRef]? = nil, now: @escaping @Sendable () -> Date = { Date() }) {
         self.pushedRefs = pushedRefs
         self.now = now
