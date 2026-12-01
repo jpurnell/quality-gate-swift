@@ -97,5 +97,38 @@ git -C "$work" push -q origin main > /dev/null 2>&1
 check "merge commits are not treated as empty" "$([ "$(remote_head "$work")" = "$(git -C "$work" rev-parse HEAD)" ] && echo 1 || echo 0)"
 
 echo ""
+echo "commit-msg and pre-commit: the disclosure check"
+
+# A stub gate that refuses only the disclosure subcommand, so the hook's own logic is what is tested.
+stub_dir="$(mktemp -d)"
+printf '#!/bin/bash\n[ "$1" = disclosure ] && exit "${STUB_DISCLOSURE_EXIT:-0}"\nexit 0\n' > "$stub_dir/qg"
+chmod +x "$stub_dir/qg"
+
+work="$(setup)"
+echo two >> "$work/file.txt"
+git -C "$work" add file.txt
+QG_BIN="$stub_dir/qg" STUB_DISCLOSURE_EXIT=1 git -C "$work" commit -q -m "refused" > /dev/null 2>&1
+check "a failing disclosure check refuses the commit" "$([ "$(git -C "$work" log -1 --format=%s)" = first ] && echo 1 || echo 0)"
+
+QG_BIN="$stub_dir/qg" STUB_DISCLOSURE_EXIT=0 git -C "$work" commit -q -m "accepted" > /dev/null 2>&1
+check "a passing disclosure check lets it through" "$([ "$(git -C "$work" log -1 --format=%s)" = accepted ] && echo 1 || echo 0)"
+
+echo three >> "$work/file.txt"
+git -C "$work" add file.txt
+out="$(QG_BIN="$stub_dir/qg" STUB_DISCLOSURE_EXIT=64 git -C "$work" commit -q -m "old gate" 2>&1)"
+check "a gate with no disclosure subcommand is skipped, not fatal" "$([ "$(git -C "$work" log -1 --format=%s)" = "old gate" ] && echo 1 || echo 0)"
+check "and the skip is said aloud" "$(grep -q 'predates the disclosure check' <<<"$out" && echo 1 || echo 0)"
+
+# commit-msg alone: the pre-commit hook is out of the way, so only the message check can refuse.
+work="$(setup)"
+rm -f "$work/.git/hooks/pre-commit"
+echo two >> "$work/file.txt"
+git -C "$work" add file.txt
+QG_BIN="$stub_dir/qg" STUB_DISCLOSURE_EXIT=1 git -C "$work" commit -q -m "refused by commit-msg" > /dev/null 2>&1
+check "commit-msg refuses on its own" "$([ "$(git -C "$work" log -1 --format=%s)" = first ] && echo 1 || echo 0)"
+QG_BIN="$stub_dir/qg" STUB_DISCLOSURE_EXIT=0 git -C "$work" commit -q -m "fine" > /dev/null 2>&1
+check "commit-msg passes a clean message" "$([ "$(git -C "$work" log -1 --format=%s)" = fine ] && echo 1 || echo 0)"
+
+echo ""
 echo "$PASS passed, $FAIL failed"
 [ "$FAIL" = 0 ]

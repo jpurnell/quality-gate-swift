@@ -34,8 +34,21 @@ public struct GitRepository: Sendable {
     /// The repository's working directory.
     public let root: String
 
+    /// `GIT_*` variables the caller wants git to see, applied after the ambient ones are scrubbed.
+    ///
+    /// A hook passes `GIT_INDEX_FILE` and `GIT_AUTHOR_*`: `git commit <paths>` stages into a temporary index, and the
+    /// identity a commit is about to be made under lives in the environment. The survey commands pass nothing.
+    let environment: [String: String]
+
     /// Creates a handle on the repository at `root`.
-    public init(root: String) { self.root = root }
+    ///
+    /// - Parameters:
+    ///   - root: The repository's working directory.
+    ///   - environment: `GIT_*` variables to keep for git. Empty for a survey.
+    public init(root: String, environment: [String: String] = [:]) {
+        self.root = root
+        self.environment = environment
+    }
 
     /// The repository's directory name.
     public var name: String { URL(fileURLWithPath: root).lastPathComponent }
@@ -44,8 +57,8 @@ public struct GitRepository: Sendable {
     func git(_ arguments: [String], timeout: TimeInterval = 180) -> String? {
         do {
             let result = try ProcessRunner.run(
-                "/usr/bin/git", arguments: ["-C", root] + arguments, environment: Subprocess.scrubbedEnvironment(),
-                timeout: timeout)
+                "/usr/bin/git", arguments: ["-C", root] + arguments,
+                environment: Subprocess.scrubbedEnvironment().merging(environment) { _, kept in kept }, timeout: timeout)
             guard result.exitCode == 0 else {
                 Self.logger.debug("git \(arguments.first ?? "", privacy: .public) exited \(result.exitCode, privacy: .public)")
                 return nil
@@ -158,5 +171,58 @@ public struct GitRepository: Sendable {
             guard parts.count == 3 else { return nil }
             return (String(parts[0]), String(parts[1]), String(parts[2]))
         }
+    }
+
+    /// One line the next commit would add.
+    public struct StagedLine: Sendable, Equatable {
+        /// The path in the new tree.
+        public let path: String
+        /// The line number in the new file.
+        public let line: Int
+        /// The text, without its `+`.
+        public let text: String
+    }
+
+    /// Everything the next commit would add: the lines of the staged diff (zero context) and the paths it adds or
+    /// changes. `nil` when git could not answer, which a caller treats as *no evidence*.
+    ///
+    /// Reads the index named by `GIT_INDEX_FILE` when the caller supplied one.
+    public func stagedChanges() -> (lines: [StagedLine], paths: [String])? {
+        // A repository with no commit has nothing to diff against: compare with the empty tree.
+        let base = hasCommits ? "HEAD" : "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+        let common = ["--cached", "--no-color", "--no-ext-diff", "--no-renames", "--diff-filter=ACMR"]
+        guard let names = git(["diff-index", "--name-only", "-z", "--cached", "--no-renames", "--diff-filter=ACMR", base]),
+              let diff = git(["-c", "core.quotePath=false", "diff", "-U0"] + common + [base])
+        else { return nil }
+        var lines: [StagedLine] = []
+        var path = ""
+        var next = 0
+        for raw in diff.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline) {
+            if raw.hasPrefix("+++ ") {
+                if raw.hasPrefix("+++ b/") { path = String(raw.dropFirst(6)) }
+                else if raw.hasPrefix("+++ \"b/") { path = String(raw.dropFirst(7).dropLast()) }
+                else { path = "" }
+            } else if raw.hasPrefix("@@") {
+                next = Self.newStart(ofHunk: raw)
+            } else if raw.hasPrefix("+"), !path.isEmpty {
+                lines.append(StagedLine(path: path, line: next, text: String(raw.dropFirst())))
+                next += 1
+            }
+        }
+        return (lines, names.split(separator: "\0").map(String.init))
+    }
+
+    /// The first new-file line of a hunk header `@@ -a,b +c,d @@`.
+    static func newStart(ofHunk header: Substring) -> Int {
+        guard let plus = header.firstIndex(of: "+") else { return 0 }
+        let digits = header[header.index(after: plus)...].prefix { $0.isNumber }
+        return Int(digits) ?? 0
+    }
+
+    /// The author and committer identities the next commit would be made under, as git's `Name <address> time zone`.
+    /// Each is `nil` when git cannot say (no identity configured).
+    public func pendingIdentities() -> (author: String?, committer: String?) {
+        (git(["var", "GIT_AUTHOR_IDENT"])?.trimmingCharacters(in: .whitespacesAndNewlines),
+         git(["var", "GIT_COMMITTER_IDENT"])?.trimmingCharacters(in: .whitespacesAndNewlines))
     }
 }
