@@ -50,6 +50,16 @@ still work. `advisory` reports warnings and never fails. `enforce` makes finding
 `off`, `advisory`, `enforce`. The coverage note states the level on every run, so a repository left on `off` reads as off and
 not as a green result.
 
+### The hooks
+
+`scripts/install-hooks.sh` installs two hooks that follow the same level. The pre-commit hook runs
+`quality-gate disclosure --staged` first, which reads only the lines the commit would add, so a refusal comes before the
+build is warmed. The commit-msg hook runs `quality-gate disclosure --commit-msg <file>`, which checks the message for
+forbidden trailers (`Claude-Session` and `Co-Authored-By` by default, `trailers.forbid` to change them), the address the
+commit will be made under, and the same terms and structural rules as the tree. At `off` both are silent. At `advisory`
+they print and let the commit through. At `enforce` they refuse it, and a staged diff or message that could not be read is
+also a refusal, because a hook that could not look did not look.
+
 ## Reading a verdict
 
 `quality-gate disclosure --flip-readiness` exits 0, 1 or 2.

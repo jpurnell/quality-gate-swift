@@ -204,6 +204,24 @@ if [[ ! -x "$QG_BIN" ]]; then
     exit 0
 fi
 
+# The disclosure check on what this commit adds, before the slow part.
+#
+# `disclosure.enforcement` decides what it does: `off` (the default) prints nothing and exits 0,
+# `advisory` prints warnings and exits 0, `enforce` refuses the commit. It reads only the staged
+# diff, so it is quick enough to run first, and a refusal arrives before the build is warmed
+# rather than after minutes of it. Exit 64 is "no such subcommand": a gate installed before this
+# check existed is not a reason to block a commit, so that one case is skipped, loudly.
+"$QG_BIN" disclosure --staged
+disclosure_status=$?
+if [[ $disclosure_status -eq 64 ]]; then
+    echo "⚠️  this quality-gate predates the disclosure check — skipping it"
+elif [[ $disclosure_status -ne 0 ]]; then
+    echo ""
+    echo "❌ Disclosure check FAILED — commit blocked."
+    echo "   See the findings above; each names a class and a place, never the match."
+    exit 1
+fi
+
 # Warm the build and test caches before the gate runs.
 #
 # The gate's checkers each carry a wall-clock budget. Those budgets are meant to bound how long
@@ -231,6 +249,43 @@ fi
 COMMITHOOK
     chmod +x "$COMMIT_HOOK"
     echo "Installed pre-commit hook at $COMMIT_HOOK"
+fi
+# ---------------------------------------------------------------------------
+# commit-msg
+#
+# The message is the one place a trailer (`Claude-Session:`, `Co-Authored-By:`) or the address
+# a commit is made under can be judged before the commit exists. Same levels as the pre-commit
+# check: off is silent, advisory warns, enforce refuses. Exit 64 (no such subcommand) is an old
+# gate and is skipped, loudly.
+# ---------------------------------------------------------------------------
+MSG_HOOK="$HOOK_DIR/commit-msg"
+if [[ -f "$MSG_HOOK" ]] && ! grep -q "$MARKER" "$MSG_HOOK" 2>/dev/null && [ "$FORCE" != "--force" ]; then
+    echo "commit-msg hook at $MSG_HOOK was not written by this script; left alone."
+else
+    cat > "$MSG_HOOK" << 'MSGHOOK'
+#!/bin/bash
+# quality-gate commit-msg hook (installed by scripts/install-hooks.sh)
+set -uo pipefail
+
+QG_BIN="${QG_BIN:-$(command -v quality-gate 2>/dev/null || echo /usr/local/custom/bin/quality-gate)}"
+if [[ ! -x "$QG_BIN" ]]; then
+    echo "⚠️  quality-gate not found — skipping the commit-message check"
+    exit 0
+fi
+
+"$QG_BIN" disclosure --commit-msg "$1"
+status=$?
+if [[ $status -eq 64 ]]; then
+    echo "⚠️  this quality-gate predates the disclosure check — skipping it"
+    exit 0
+elif [[ $status -ne 0 ]]; then
+    echo ""
+    echo "❌ Commit message refused. Each finding names a class and a place, never the match."
+    exit 1
+fi
+MSGHOOK
+    chmod +x "$MSG_HOOK"
+    echo "Installed commit-msg hook at $MSG_HOOK"
 fi
 echo "pre-commit runs the default checker set; pre-push runs every checker."
 echo "To remove: rm $HOOK_FILE"

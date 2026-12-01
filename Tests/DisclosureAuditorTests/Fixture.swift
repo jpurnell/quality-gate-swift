@@ -36,6 +36,14 @@ final class Fixture {
         return try ProcessRunner.run("/usr/bin/git", arguments: ["-C", root] + arguments, environment: environment, timeout: 60).stdout
     }
 
+    @discardableResult
+    func runWithIndex(_ index: String, _ arguments: [String]) throws -> String {
+        var environment = ProcessInfo.processInfo.environment
+        for key in environment.keys where key.hasPrefix("GIT_") { environment[key] = nil }
+        environment["GIT_INDEX_FILE"] = index
+        return try ProcessRunner.run("/usr/bin/git", arguments: ["-C", root] + arguments, environment: environment, timeout: 60).stdout
+    }
+
     func write(_ path: String, _ text: String) throws {
         let url = URL(fileURLWithPath: root).appendingPathComponent(path)
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)

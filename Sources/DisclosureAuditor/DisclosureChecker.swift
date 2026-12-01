@@ -84,24 +84,11 @@ public struct DisclosureChecker: QualityChecker, Sendable {
                 duration: clock.now - start)
         }
 
-        let derived = DerivedTerms.build(machine: machine, repository: root, sources: settings.derive)
-        var notes: [String] = []
-        let terms: TermsFile?
-        switch TermsFile.resolve(configuration: settings.termsPath, projectRoot: root, environment: environment, home: NSHomeDirectory()) {
-        case .success(let (file, origin)):
-            terms = file
-            notes.append("terms: \(file.terms.count) from \(origin.rawValue)")
-        case .failure(let unavailable):
-            terms = nil
-            notes.append("terms: skipped, \(unavailable.reason)")
-        }
-        notes.append(derived.present.isEmpty
-            ? "derived: not present (no source could be consulted here)"
-            : "derived: " + derived.present.map(\.rawValue).joined(separator: ", "))
-        for (source, why) in derived.absent.sorted(by: { $0.key.rawValue < $1.key.rawValue }) { notes.append("derived:\(source.rawValue): \(why)") }
+        let context = DisclosureHook.context(settings: settings, root: root, machine: machine, environment: environment)
+        var notes = context.notes
 
         guard let scan = TreeScanner.scan(
-            repository: repository, matcher: LineMatcher(derived: derived, terms: terms), allowed: Set(settings.allow.map(\.path)))
+            repository: repository, matcher: context.matcher, allowed: Set(settings.allow.map(\.path)))
         else {
             return CheckResult(
                 checkerId: id, status: .skipped,

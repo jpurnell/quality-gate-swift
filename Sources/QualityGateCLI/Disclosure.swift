@@ -15,7 +15,9 @@ struct Disclosure: AsyncParsableCommand {
         commandName: "disclosure",
         abstract: "Ask whether a repository could be made public today, with its full history.",
         discussion: """
-            With no flag, scans the tracked files at the configured level. --flip-readiness scans the tree and all of \
+            --staged and --commit-msg <file> are what the pre-commit and commit-msg hooks run: silent when \
+            disclosure.enforcement is off, warnings that let the commit through when advisory, errors that refuse it when \
+            enforce. With no flag, scans the tracked files at the configured level. --flip-readiness scans the tree and all of \
             history and exits 0 (flippable), 1 (not flippable) or 2 (could not tell: a source was absent and nothing was \
             found). --fleet surveys every repository under the given roots. Nothing here modifies a repository, and no \
             output quotes what it found.
@@ -23,6 +25,12 @@ struct Disclosure: AsyncParsableCommand {
 
     @Flag(name: .long, help: "Scan the tree and all of history; exit 0 flippable, 1 not, 2 could not tell.")
     var flipReadiness = false
+
+    @Flag(name: .long, help: "Scan only what the next commit would add (the pre-commit hook's path).")
+    var staged = false
+
+    @Option(name: .customLong("commit-msg"), help: "Check a commit message file and the identities the commit will use (the commit-msg hook's path).")
+    var commitMessageFile: String?
 
     @Flag(name: .long, help: "Survey every repository under --root (default: the parent directory).")
     var fleet = false
@@ -42,6 +50,8 @@ struct Disclosure: AsyncParsableCommand {
     func run() async throws {
         let configuration = try Configuration.load(from: config)
         let directory = FileManager.default.currentDirectoryPath
+        if staged { try runHook(configuration: configuration, message: nil) ; return }
+        if let commitMessageFile { try runHook(configuration: configuration, message: commitMessageFile); return }
         if fleet { try runFleet(configuration: configuration, directory: directory); return }
         if flipReadiness { try runFlip(configuration: configuration, directory: directory); return }
         let result = try await DisclosureChecker().check(configuration: configuration)
@@ -50,6 +60,45 @@ struct Disclosure: AsyncParsableCommand {
             print("\(d.severity.rawValue): \(d.ruleId ?? "disclosure")\(place) — \(d.message)")
         }
         if result.status == .failed { throw ExitCode(1) }
+    }
+
+    /// The variables a hook hands git on purpose: the index a `git commit <paths>` stages into, and the identity.
+    private static let hookVariables: Set<String> = [
+        "GIT_INDEX_FILE", "GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_AUTHOR_DATE",
+        "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL", "GIT_COMMITTER_DATE",
+    ]
+
+    /// `--staged` and `--commit-msg`. Silent when the repository has the checker off, so a hook costs nothing there.
+    private func runHook(configuration: Configuration, message path: String?) throws {
+        let environment = ProcessInfo.processInfo.environment
+        let kept = environment.filter { Self.hookVariables.contains($0.key) }
+        let outcome: HookOutcome
+        if let path {
+            let text: String
+            do { text = try String(contentsOfFile: path, encoding: .utf8) } catch {
+                Self.logger.error("commit message not readable: \(error.localizedDescription, privacy: .public)")
+                // Enforcing, a message that could not be read was not checked: refuse rather than wave it through.
+                if configuration.disclosure.enforcement == .enforce {
+                    print("error: disclosure: the commit message could not be read, so it was not checked")
+                    throw ExitCode(1)
+                }
+                return
+            }
+            let git = GitRepository(root: configuration.resolvedProjectRoot.path, environment: kept)
+            let identity = configuration.disclosure.enforcement == .off ? (author: nil, committer: nil) : git.pendingIdentities()
+            outcome = DisclosureHook.commitMessage(
+                text, author: identity.author, committer: identity.committer, configuration: configuration,
+                machine: LiveMachine(), environment: environment)
+        } else {
+            outcome = DisclosureHook.staged(
+                configuration: configuration, machine: LiveMachine(), environment: environment, gitEnvironment: kept)
+        }
+        for d in outcome.diagnostics {
+            let place = d.filePath.map { " \($0)" + (d.lineNumber.map { ":\($0)" } ?? "") } ?? ""
+            print("\(d.severity.rawValue): \(d.ruleId ?? "disclosure")\(place) — \(d.message)")
+            if d.severity != .note, let fix = d.suggestedFix { print("  fix: \(fix)") }
+        }
+        if outcome.exitCode != 0 { throw ExitCode(outcome.exitCode) }
     }
 
     private func runFlip(configuration: Configuration, directory: String) throws {
