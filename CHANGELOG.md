@@ -1,5 +1,9 @@
 ## [Unreleased]
 
+### Added
+
+- **The rewrite engine behind `disclosure scrub`** (step 3a of 3; no command yet). `RewriteEngine.rewrite(source:into:transform:)` exports the branches and tags of a repository with `git fast-export`, passes each command through a transform, and replays the result with `git fast-import` into a new bare repository. It is this package's own engine rather than `git filter-repo`, so the scan and the scrub will share one definition of a leak and `scrub` needs no Python. `FastExportReader` and `FastExportWriter` read and write the stream (paths with quotes, newlines or non-ASCII bytes survive; a command they do not handle is an error that names the word and never the content). With the default transform every ref hash is reproduced exactly, which is the test that proves the parser and writer lossless; the source repository's refs are byte-identical afterwards, and a destination that already holds anything is refused. `refs/pull/*` and remote-tracking refs are never exported.
+
 ## [3.13.0] - 2026-11-30
 
 ### Added
