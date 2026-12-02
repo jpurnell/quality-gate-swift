@@ -159,6 +159,17 @@ public struct DerivedTerms: Sendable {
         return out
     }
 
+    /// Whether a lowercased line is a comment that credits an author (`// Created by …`, `// Copyright …`).
+    ///
+    /// Only the comment forms and a line that begins with `Copyright` count: the same words in code or prose are an ordinary line.
+    static func isAttribution(_ lowercasedLine: String) -> Bool {
+        let trimmed = lowercasedLine.drop { $0 == " " || $0 == "\t" }
+        // A LICENSE file's own first words are the copyright notice; it has no comment marker.
+        if trimmed.hasPrefix("copyright") { return true }
+        guard ["//", "/*", "*", "#"].contains(where: { trimmed.hasPrefix($0) }) else { return false }
+        return trimmed.contains("created by") || trimmed.contains("copyright")
+    }
+
     /// The sources that matched on a line, one per source.
     func sourcesMatching(lowercasedLine line: String, ipv4InLine: @autoclosure () -> [[Int]]) -> [DerivedSource] {
         guard !entries.isEmpty else { return [] }
@@ -167,7 +178,11 @@ public struct DerivedTerms: Sendable {
         for entry in entries where !hit.contains(entry.source) {
             switch entry.kind {
             case .text:
-                if line.contains(entry.needle) { hit.append(entry.source) }
+                guard line.contains(entry.needle) else { break }
+                // The owner's own name on a line that only credits its author is authorship the repository carries when
+                // public, not a disclosure. An address in the same entry list still matches on its own.
+                if entry.source == .gitIdentities, !entry.needle.contains("@"), Self.isAttribution(line) { break }
+                hit.append(entry.source)
             case .ipv4(let octets):
                 if tokens == nil { tokens = ipv4InLine() }
                 if tokens?.contains(octets) == true { hit.append(entry.source) }
