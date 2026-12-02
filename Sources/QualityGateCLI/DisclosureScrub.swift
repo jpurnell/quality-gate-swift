@@ -32,6 +32,11 @@ struct DisclosureScrub: AsyncParsableCommand {
     @Option(name: .long, help: "Where the new repository goes. Must not exist, or be an empty directory.")
     var into: String
 
+    @Option(
+        name: .customLong("extract-to"),
+        help: "Also carry the companion content (project/, HANDOFF.md…) with its history into a new private repository here. No remote is created.")
+    var extractTo: String?
+
     @Flag(name: .long, help: "Actually write the new repository. Without it, nothing is created.")
     var execute = false
 
@@ -48,6 +53,13 @@ struct DisclosureScrub: AsyncParsableCommand {
         guard git.isRepository else { throw fail("\(source) is not a git repository") }
         guard !git.isShallow else { throw fail("the repository is a shallow clone: its history is incomplete, so a scrub of it would be too") }
         guard destination != source, !destination.hasPrefix(source + "/") else { throw fail("--into must be outside the repository being scrubbed") }
+        let companion = extractTo.map { URL(fileURLWithPath: $0).standardizedFileURL.path }
+        if let companion {
+            guard companion != source, !companion.hasPrefix(source + "/") else { throw fail("--extract-to must be outside the repository being scrubbed") }
+            guard companion != destination, !companion.hasPrefix(destination + "/"), !destination.hasPrefix(companion + "/") else {
+                throw fail("--extract-to and --into must be different directories")
+            }
+        }
 
         let configPath = source + "/" + config
         let settings = FileManager.default.fileExists(atPath: configPath) ? try Configuration.load(from: configPath).disclosure : DisclosureConfig.default
@@ -72,6 +84,11 @@ struct DisclosureScrub: AsyncParsableCommand {
             guard execute else {
                 let result = try Scrubber.dryRun(source: source, plan: plan)
                 Self.show(result)
+                if companion != nil {
+                    let carried = try Scrubber.extractDryRun(source: source, plan: ScrubPlan.companion, stripPrefix: "project/")
+                    print("companion: \(carried.summary.written.commits) of \(carried.summary.read.commits) commits touch companion content; "
+                        + "\(carried.report.commitsPruned) touch only code and would not be carried")
+                }
                 print("dry run: nothing was written. Re-run with --execute to create the repository at --into.")
                 return
             }
@@ -82,6 +99,16 @@ struct DisclosureScrub: AsyncParsableCommand {
             let verification = ScrubVerifier.verify(source: source, destination: destination + "/.git", plan: plan, report: result.report)
             for check in verification.checks { print("\(check.passed ? "ok  " : "FAIL") \(check.name): \(check.detail)") }
             guard verification.passed else { throw fail("verification failed: do not adopt this result") }
+
+            if let companion {
+                let carried = try Scrubber.extract(source: source, into: companion, plan: ScrubPlan.companion, stripPrefix: "project/", workingTree: true)
+                print("companion: \(carried.summary.written.commits) commits carried, \(carried.report.commitsPruned) touching only code left out")
+                let check = ScrubVerifier.verifyExtraction(
+                    source: source, destination: companion + "/.git", plan: ScrubPlan.companion, stripPrefix: "project/", report: carried.report)
+                for item in check.checks { print("\(item.passed ? "ok  " : "FAIL") companion \(item.name): \(item.detail)") }
+                guard check.passed else { throw fail("the companion extraction did not verify: do not adopt it") }
+                print("companion written to \(companion). It is a local repository with no remote: publish it privately yourself.")
+            }
 
             let analysis = FlipReadinessAnalyzer.analyze(
                 repository: GitRepository(root: destination), configuration: settings, machine: LiveMachine())

@@ -169,7 +169,9 @@ extension FastExportFileChange {
 /// Stateful: it remembers which commits it removed and what each now stands for, so a later `from` or `merge` resolves to the
 /// nearest surviving ancestor.
 public final class ScrubTransform {
-    private let plan: ScrubPlan
+    fileprivate let plan: ScrubPlan
+    /// When extracting: the prefix to remove from kept paths. `nil` when scrubbing.
+    fileprivate let extractPrefix: [UInt8]?
     /// A removed commit's mark, to the surviving mark it stands for.
     private var stands: [String: String] = [:]
     /// Removed commits with no surviving ancestor at all.
@@ -180,8 +182,23 @@ public final class ScrubTransform {
     /// What has been done so far.
     public private(set) var report = ScrubReport()
 
-    /// Creates a transform for `plan`.
-    public init(plan: ScrubPlan) { self.plan = plan }
+    /// Creates a transform that removes what `plan` names.
+    public init(plan: ScrubPlan) {
+        self.plan = plan
+        extractPrefix = nil
+    }
+
+    /// Creates the opposite transform: it keeps *only* what `plan` names, so the history of the dropped paths can be carried to
+    /// a private companion repository. Messages, trailers and identities are kept as written, since the destination is private.
+    ///
+    /// - Parameters:
+    ///   - plan: Names what to keep.
+    ///   - extractingWithPrefix: A directory prefix to remove from kept paths (`project/` becomes the root). Paths outside it
+    ///     (`HANDOFF.md`) stay where they are.
+    public init(plan: ScrubPlan, extractingWithPrefix prefix: String) {
+        self.plan = plan
+        extractPrefix = Array(prefix.utf8)
+    }
 
     /// `nil` when the mark names a commit that was removed with nothing left before it.
     private func resolve(_ mark: String) -> String? {
@@ -193,7 +210,7 @@ public final class ScrubTransform {
     public func apply(_ event: FastExportEvent) throws -> [FastExportEvent] {
         switch event {
         case .blob(var blob):
-            guard plan.replacesTerms else { return [event] }
+            guard extractPrefix == nil, plan.replacesTerms else { return [event] }
             if blob.data.prefix(8192).contains(0) {
                 report.blobsSkippedBinary += 1
             } else if blob.data.count > plan.maximumBlobBytes {
@@ -212,8 +229,10 @@ public final class ScrubTransform {
                 tag.from = target
             }
             restore("refs/tags/" + tag.name)
-            tag.message = message(tag.message)
-            tag.tagger = identity(tag.tagger)
+            if extractPrefix == nil {
+                tag.message = message(tag.message)
+                tag.tagger = identity(tag.tagger)
+            }
             return [.tag(tag)]
         case .reset(var reset):
             guard let from = reset.from else { return [event] }
@@ -262,9 +281,11 @@ public final class ScrubTransform {
 
     private func apply(_ original: FastExportCommit) throws -> [FastExportEvent] {
         var commit = original
-        commit.message = message(original.message)
-        commit.author = identity(original.author)
-        commit.committer = identity(original.committer) ?? original.committer
+        if extractPrefix == nil {
+            commit.message = message(original.message)
+            commit.author = identity(original.author)
+            commit.committer = identity(original.committer) ?? original.committer
+        }
         commit.changes = original.changes.compactMap(filter)
         report.changesDropped += original.changes.count - commit.changes.count
 
@@ -313,6 +334,7 @@ public final class ScrubTransform {
 
     /// The change to write, or `nil` when it is dropped.
     private func filter(_ change: FastExportFileChange) -> FastExportFileChange? {
+        if extractPrefix != nil { return extract(change) }
         switch change {
         case .modify(_, _, let path), .delete(let path):
             return plan.shouldDrop(path) ? nil : change
@@ -321,6 +343,32 @@ public final class ScrubTransform {
         case .rename(let from, let to):
             if plan.shouldDrop(from) { return nil }
             return plan.shouldDrop(to) ? .delete(from) : change
+        case .deleteAll:
+            return change
+        }
+    }
+}
+
+extension ScrubTransform {
+
+    /// `path` without the extraction prefix, when it has it.
+    fileprivate func stripped(_ path: [UInt8]) -> [UInt8] {
+        guard let prefix = extractPrefix, path.starts(with: prefix) else { return path }
+        return Array(path.dropFirst(prefix.count))
+    }
+
+    /// The change as it applies to the companion, or `nil` when it does not concern it.
+    fileprivate func extract(_ change: FastExportFileChange) -> FastExportFileChange? {
+        switch change {
+        case .modify(let mode, let data, let path):
+            return plan.shouldDrop(path) ? .modify(mode: mode, data: data, path: stripped(path)) : nil
+        case .delete(let path):
+            return plan.shouldDrop(path) ? .delete(stripped(path)) : nil
+        case .copy(let from, let to):
+            return plan.shouldDrop(from) && plan.shouldDrop(to) ? .copy(from: stripped(from), to: stripped(to)) : nil
+        case .rename(let from, let to):
+            guard plan.shouldDrop(from) else { return nil }
+            return plan.shouldDrop(to) ? .rename(from: stripped(from), to: stripped(to)) : .delete(stripped(from))
         case .deleteAll:
             return change
         }
@@ -337,6 +385,43 @@ public struct ScrubResult: Equatable, Sendable {
 
 /// Rewrites a repository into a new one with a plan applied.
 public enum Scrubber {
+
+    /// Carries the history of what a plan drops into a new repository: the companion.
+    ///
+    /// The destination holds only the plan's paths (with `stripPrefix` removed), only the commits that touched them, and the
+    /// original messages and addresses. None of the code reaches it, not even as an unreachable object.
+    ///
+    /// - Parameters:
+    ///   - source: A repository. Never written to.
+    ///   - destination: Where the companion goes; must not exist or be empty.
+    ///   - plan: Names the paths to keep.
+    ///   - stripPrefix: A directory prefix removed from kept paths, such as `project/`.
+    ///   - workingTree: Check the source's branch out in the result, as `scrub` does.
+    /// - Returns: The counts, and what was pruned.
+    /// - Throws: ``RewriteError``, ``FastExportError`` or ``ScrubError``.
+    public static func extract(
+        source: String, into destination: String, plan: ScrubPlan, stripPrefix: String, workingTree: Bool = false
+    ) throws -> ScrubResult {
+        let transform = ScrubTransform(plan: plan, extractingWithPrefix: stripPrefix)
+        let branch = workingTree ? GitRepository(root: source).git(["symbolic-ref", "--short", "-q", "HEAD"])?
+            .trimmingCharacters(in: .whitespacesAndNewlines) : nil
+        let summary = try RewriteEngine.rewrite(
+            source: source, into: destination, checkingOut: branch, transform: transform.apply)
+        return ScrubResult(summary: summary, report: transform.report)
+    }
+
+    /// What ``extract(source:into:plan:stripPrefix:workingTree:)`` would do, without creating anything.
+    ///
+    /// - Parameters:
+    ///   - source: A repository. Never written to.
+    ///   - plan: Names the paths to keep.
+    ///   - stripPrefix: A directory prefix removed from kept paths.
+    /// - Returns: The counts, and what would be pruned.
+    public static func extractDryRun(source: String, plan: ScrubPlan, stripPrefix: String) throws -> ScrubResult {
+        let transform = ScrubTransform(plan: plan, extractingWithPrefix: stripPrefix)
+        let summary = try RewriteEngine.dryRun(source: source, transform: transform.apply)
+        return ScrubResult(summary: summary, report: transform.report)
+    }
 
     /// What `scrub` would do, without creating anything: the same pipeline with the output discarded.
     ///
