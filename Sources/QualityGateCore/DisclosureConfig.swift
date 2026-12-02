@@ -37,6 +37,10 @@ public struct DisclosureConfig: Sendable, Equatable {
     /// The machine-derived sources a run can consult. See `DerivedTerms` in `DisclosureAuditor`.
     public static let deriveSources = ["account", "hostnames", "ssh-hosts", "interfaces", "git-identities"]
 
+    /// Sources that must be asked for by name: they need a file written by `disclosure --refresh-names`, so a repository
+    /// that has not asked for one is not reported as missing it.
+    public static let optionalDeriveSources = ["siblings"]
+
     /// The trailer keys forbidden by default: the session link, and the co-author line.
     public static let defaultForbiddenTrailers = ["Claude-Session", "Co-Authored-By"]
 
@@ -80,7 +84,7 @@ public struct DisclosureConfig: Sendable, Equatable {
                 return "`disclosure.enforcement` is `\(name)`; it must be off, advisory or enforce."
             case .unknownDeriveSource(let name):
                 return "`disclosure.derive` names `\(name)`, which is not a source. Sources: "
-                    + DisclosureConfig.deriveSources.joined(separator: ", ") + "."
+                    + (DisclosureConfig.deriveSources + DisclosureConfig.optionalDeriveSources).joined(separator: ", ") + "."
             case .allowWithoutReason(let path):
                 return "`disclosure.allow` entry for `\(path)` has no reason. An exception nobody explained is a suppression."
             }
@@ -130,7 +134,7 @@ public struct DisclosureConfig: Sendable, Equatable {
         forbiddenTrailers: [String] = DisclosureConfig.defaultForbiddenTrailers, descriptionsPath: String? = nil,
         allow: [Allow] = [], fleetRoots: [String] = []
     ) throws {
-        for name in derive where !Self.deriveSources.contains(name) { throw Invalid.unknownDeriveSource(name) }
+        for name in derive where !Self.deriveSources.contains(name) && !Self.optionalDeriveSources.contains(name) { throw Invalid.unknownDeriveSource(name) }
         for entry in allow where entry.reason.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             throw Invalid.allowWithoutReason(path: entry.path)
         }

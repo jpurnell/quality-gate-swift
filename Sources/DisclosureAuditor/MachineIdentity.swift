@@ -17,6 +17,8 @@ public enum DerivedSource: String, Sendable, CaseIterable {
     case interfaces
     /// Names and e-mail addresses the owner commits under.
     case gitIdentities = "git-identities"
+    /// The names of the owner's private repositories on this machine, from `--refresh-names`. Opt-in: not in the default set.
+    case siblings
 }
 
 /// What the machine can say about whose it is. Behind a protocol so a test supplies a fake machine.
@@ -53,7 +55,18 @@ public struct LiveMachine: MachineIdentity {
         case .sshHosts: return sshHosts()
         case .interfaces: return interfaceAddresses()
         case .gitIdentities: return gitIdentities(repository: repository)
+        case .siblings: return siblings(repository: repository)
         }
+    }
+
+    /// The private repository names `--refresh-names` wrote, without the repository being scanned: a repository that is not
+    /// public yet would otherwise find its own name everywhere in itself.
+    private func siblings(repository: String) -> [String]? {
+        let path = environment["QG_DISCLOSURE_DERIVED_NAMES"] ?? NameRefresh.defaultPath(home: NSHomeDirectory())
+        guard let text = try? String(contentsOfFile: path, encoding: .utf8) else { return nil } // silent: no file means the source is absent, which the report says, with how to create it
+        let own = URL(fileURLWithPath: repository).lastPathComponent.lowercased()
+        return text.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty && !$0.hasPrefix("#") && $0.lowercased() != own }
     }
 
     private func account() -> [String]? {
