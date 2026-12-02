@@ -274,7 +274,7 @@ let package = Package(
         // a clean checkout at all, with warm caches the only thing hiding it. SwiftCLIKit
         // published 1.4.0 rather than move the tag a fourth time; a published version tag is
         // immutable, and correcting a release means publishing the next one.
-        .package(url: "https://github.com/jpurnell/swift-cli-kit.git", from: "2.8.0"),
+        .package(url: "https://github.com/jpurnell/swift-cli-kit.git", from: "3.0.0"),
         .package(url: "https://github.com/apple/swift-crypto.git", from: "5.1.2"),
     ],
     targets: [
