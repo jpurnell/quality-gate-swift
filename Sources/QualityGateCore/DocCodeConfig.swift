@@ -92,6 +92,12 @@ public struct DocCodeConfig: Sendable, Codable, Equatable {
     /// example has no pinned output, so nothing downstream of it can be verified.
     public var verifiesDeterminism: Bool
 
+    /// Also compile the code files of DocC tutorials (`@Code(file:)` in `.tutorial` files).
+    ///
+    /// On by default. A tutorial's code is not in fenced blocks, so the article rules never read it; turning this off
+    /// records, in the coverage note on every run, that tutorials were not examined.
+    public var tutorials: Bool
+
     /// Creates a configuration; every knob defaults to the documented value.
     public init(
         includeReadme: Bool = false,
@@ -103,7 +109,8 @@ public struct DocCodeConfig: Sendable, Codable, Equatable {
         librarySearchPaths: [String] = [],
         runTimeoutSeconds: Int = 30,
         runLocale: String = "en_US",
-        verifiesDeterminism: Bool = true
+        verifiesDeterminism: Bool = true,
+        tutorials: Bool = true
     ) {
         self.includeReadme = includeReadme
         self.additionalArticles = additionalArticles
@@ -115,12 +122,13 @@ public struct DocCodeConfig: Sendable, Codable, Equatable {
         self.runTimeoutSeconds = runTimeoutSeconds
         self.runLocale = runLocale
         self.verifiesDeterminism = verifiesDeterminism
+        self.tutorials = tutorials
     }
 
     private enum CodingKeys: String, CodingKey {
         case includeReadme, additionalArticles, extraImports, moduleSearchPath
         case headerSearchPaths, exemptionCeiling
-        case librarySearchPaths, runTimeoutSeconds, runLocale, verifiesDeterminism
+        case librarySearchPaths, runTimeoutSeconds, runLocale, verifiesDeterminism, tutorials
     }
 
     /// Decodes with defaults for absent keys.
@@ -136,5 +144,6 @@ public struct DocCodeConfig: Sendable, Codable, Equatable {
         runTimeoutSeconds = try container.decodeIfPresent(Int.self, forKey: .runTimeoutSeconds) ?? 30
         runLocale = try container.decodeIfPresent(String.self, forKey: .runLocale) ?? "en_US"
         verifiesDeterminism = try container.decodeIfPresent(Bool.self, forKey: .verifiesDeterminism) ?? true
+        tutorials = try container.decodeIfPresent(Bool.self, forKey: .tutorials) ?? true
     }
 }

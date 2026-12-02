@@ -421,6 +421,18 @@ public struct DocCodeAuditor: QualityChecker, Sendable {
                 totalExempt += verdict.fencesExempt
                 diagnostics += Self.diagnostics(for: verdict)
             }
+
+            if configuration.docCode.tutorials {
+                let (tutorialDiagnostics, count) = Self.auditTutorials(in: catalogue, options: options, configuration: configuration)
+                diagnostics += tutorialDiagnostics
+                audited += count
+            } else {
+                diagnostics.append(
+                    Diagnostic(
+                        severity: .note,
+                        message: "Tutorials were not examined for \(catalogue.moduleName): docCode.tutorials is off.",
+                        ruleId: "doc-code.tutorial-coverage"))
+            }
         }
 
         if let ceiling = configuration.docCode.exemptionCeiling, totalExempt > ceiling {
@@ -449,6 +461,89 @@ public struct DocCodeAuditor: QualityChecker, Sendable {
             status: status,
             diagnostics: diagnostics,
             duration: ContinuousClock.now - start)
+    }
+
+    /// Audits the tutorials of a module's catalogues, and says what was left unreferenced.
+    ///
+    /// - Returns: The diagnostics, and how many tutorials were audited (so a run that examined nothing is still reported as such).
+    static func auditTutorials(
+        in catalogue: Catalogue, options: DocCodeAuditOptions, configuration: Configuration
+    ) -> (diagnostics: [Diagnostic], audited: Int) {
+        var diagnostics: [Diagnostic] = []
+        var audited = 0
+        for directory in catalogue.directories {
+            let tutorials = TutorialDiscovery.tutorials(under: directory, excluding: configuration.excludePatterns)
+            for tutorial in tutorials {
+                do {
+                    let verdict = try TutorialAuditor.audit(tutorial: tutorial, catalogue: directory, options: options)
+                    diagnostics += Self.diagnostics(for: verdict)
+                    audited += 1
+                } catch {
+                    logger.error("A tutorial could not be read: \(error.localizedDescription, privacy: .public)")
+                    diagnostics.append(
+                        Diagnostic(
+                            severity: .error,
+                            message: "The tutorial could not be read, so its code was not checked: \(error.localizedDescription)",
+                            filePath: tutorial.path,
+                            ruleId: "doc-code.tutorial-unreadable"))
+                }
+            }
+            if !tutorials.isEmpty {
+                for leftover in TutorialAuditor.unreferencedResources(in: directory, tutorials: tutorials) {
+                    diagnostics.append(
+                        Diagnostic(
+                            severity: .warning,
+                            message: "No @Code in this catalogue's tutorials names this file, so nothing shows it and nothing checks it.",
+                            filePath: leftover.path,
+                            ruleId: "doc-code.tutorial-unreferenced-resource",
+                            suggestedFix: "Reference it from a step, or delete it."))
+                }
+            }
+        }
+        return (diagnostics, audited)
+    }
+
+    /// The diagnostics for one tutorial: its coverage first and always, then each problem.
+    static func diagnostics(for verdict: TutorialVerdict) -> [Diagnostic] {
+        var diagnostics = [
+            Diagnostic(
+                severity: .note,
+                message: "\(verdict.directives) @Code directive(s), \(verdict.filesChecked) code file(s) compiled.",
+                filePath: verdict.tutorialPath,
+                ruleId: "doc-code.tutorial-coverage")
+        ]
+        if let barrier = verdict.barrier {
+            diagnostics.append(
+                Diagnostic(
+                    severity: .error,
+                    message: "Compilation of the tutorial's code stopped at a barrier: \(barrier). Nothing behind it was checked.",
+                    filePath: verdict.tutorialPath,
+                    ruleId: "doc-code.tutorial-barrier",
+                    suggestedFix: "Resolve the import; a tutorial whose code cannot be loaded has not been checked."))
+        }
+        for problem in verdict.problems {
+            let rule: String
+            let message: String
+            switch problem.kind {
+            case .missingResource:
+                rule = "doc-code.tutorial-missing-resource"
+                message = problem.message
+            case .doesNotBuild:
+                rule = "doc-code.tutorial-does-not-build"
+                message = "\(problem.file ?? "the code file"), line \(problem.fileLine ?? 0): \(problem.message)"
+            case .previousMismatch:
+                rule = "doc-code.tutorial-previous-mismatch"
+                message = problem.message
+            case .unparseable:
+                rule = "doc-code.tutorial-unparseable"
+                message = problem.message
+            }
+            diagnostics.append(
+                Diagnostic(
+                    severity: .error, message: message, filePath: verdict.tutorialPath, lineNumber: problem.line, ruleId: rule,
+                    suggestedFix: "Fix the code file or the @Code that names it; do not exempt it."))
+        }
+        return diagnostics
     }
 
     /// Audits articles concurrently, bounded by the machine's processor count.
