@@ -6,6 +6,9 @@
   trends and the anomalies built from them now count a run as passed when no checker failed. Weighted scores and
   trajectories leave skipped checkers out and count a warning as passing. Pulses already written keep the old figures.
 
+
+- **`disclosure --flip-readiness` no longer says `scrub` is planned.** It shipped in 3.14.0; the hint now names the command and says it is a dry run unless `--execute` is given.
+
 ## [3.14.0] - 2026-12-02
 
 ### Added

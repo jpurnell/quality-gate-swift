@@ -114,7 +114,7 @@ public enum FlipReadinessAnalyzer {
         }
         if !r.sourcesPresent.isEmpty { lines.append("  consulted: " + r.sourcesPresent.joined(separator: ", ")) }
         if r.verdict == .notFlippable {
-            lines.append("To become flippable: move companion content to <name>-project and rewrite history (rules/project_companion_repo.md, \"Migrating\"); `quality-gate disclosure scrub` is planned.")
+            lines.append("To become flippable: move companion content to <name>-project and rewrite history (rules/project_companion_repo.md, \"Migrating\"); `quality-gate disclosure scrub <repo> --into <path>` does the rewrite (a dry run unless `--execute`).")
         }
         return lines.joined(separator: "\n")
     }
