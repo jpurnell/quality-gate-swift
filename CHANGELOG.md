@@ -1,5 +1,11 @@
 ## [Unreleased]
 
+### Fixed
+- **The pulse counted a run as passed only when every checker's status was `passed`.** One skipped checker or one warning
+  disqualified the run, so a day of 392 clean runs out of 453 was recorded as 6. `passedRuns`, `failedRuns`, the pass-rate
+  trends and the anomalies built from them now count a run as passed when no checker failed. Weighted scores and
+  trajectories leave skipped checkers out and count a warning as passing. Pulses already written keep the old figures.
+
 ## [3.14.0] - 2026-12-02
 
 ### Added

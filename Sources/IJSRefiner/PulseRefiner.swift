@@ -254,7 +254,7 @@ public actor PulseRefiner {
 
             let gateRuns = records.count
             let passedRuns = records.filter { meta in
-                meta.results.allSatisfy { $0.status == .passed }
+                meta.results.allSatisfy { $0.status.isPassing }
             }.count
             let failedRuns = gateRuns - passedRuns
             // Use only the latest run's overrides — they're point-in-time, not cumulative.
@@ -463,7 +463,7 @@ public actor PulseRefiner {
     ) -> (statistics: PulseStatistics, currentSnapshot: CurrentSnapshot) {
         let totalGateRuns = windowMetadata.count
         let passedRuns = windowMetadata.filter { meta in
-            meta.results.allSatisfy { $0.status == .passed }
+            meta.results.allSatisfy { $0.status.isPassing }
         }.count
         let failedRuns = totalGateRuns - passedRuns
         // Count overrides from the latest run per project only.
