@@ -21,6 +21,9 @@ public struct ScrubPlan: Sendable, Equatable {
     private let trailerKeys: Set<String>
     private let identityMap: [String: ScrubIdentity]
     private let fallbackIdentity: ScrubIdentity?
+    private let replacer: TermReplacer
+    /// Blobs larger than this are passed through unchanged and counted as unscanned.
+    let maximumBlobBytes: Int
 
     /// A plan that drops the given files and everything below the given top-level directories.
     ///
@@ -31,10 +34,16 @@ public struct ScrubPlan: Sendable, Equatable {
     ///   - stripTrailers: Trailer keys to remove from the last paragraph of every message, matched without regard to case.
     ///   - identityMap: Replacement identities for exact addresses (keys lowercased), applied first.
     ///   - fallbackIdentity: What every other address that is not a no-reply address becomes. `nil` leaves addresses alone.
+    ///   - replacements: Private names to replace with their public descriptions, in blobs and messages. Held in memory only and
+    ///     never reported; a report names a term by its ordinal.
+    ///   - maximumBlobBytes: The largest blob read into memory to be rewritten.
     public init(
         dropPaths: [String] = [], dropDirectories: [String] = [], stripTrailers: [String] = [],
-        identityMap: [String: ScrubIdentity] = [:], fallbackIdentity: ScrubIdentity? = nil
+        identityMap: [String: ScrubIdentity] = [:], fallbackIdentity: ScrubIdentity? = nil,
+        replacements: [ScrubReplacement] = [], maximumBlobBytes: Int = 64 << 20
     ) {
+        replacer = TermReplacer(rules: replacements)
+        self.maximumBlobBytes = maximumBlobBytes
         exact = Set(dropPaths.map { Array($0.utf8) })
         directories = dropDirectories.map { Array(($0 + "/").utf8) }
         trailerKeys = Set(stripTrailers.map { $0.lowercased() })
@@ -73,6 +82,12 @@ public struct ScrubPlan: Sendable, Equatable {
         return Array("\(replacement.name) <\(replacement.email)>".utf8) + Array(identity[(close + 1)...])
     }
 
+    /// Replaces mapped terms in `bytes`.
+    func replace(in bytes: [UInt8]) -> TermReplacer.Outcome { replacer.apply(to: bytes) }
+
+    /// Whether the plan replaces any term.
+    var replacesTerms: Bool { !replacer.isEmpty }
+
     /// Whether a path is to be dropped.
     func shouldDrop(_ path: [UInt8]) -> Bool {
         exact.contains(path) || directories.contains { path.starts(with: $0) }
@@ -95,6 +110,15 @@ public struct ScrubReport: Equatable, Sendable {
     public var identitiesRewritten = 0
     /// Messages left unchanged because they are not valid UTF-8.
     public var messagesSkipped = 0
+    /// Mapped terms replaced, by the term's position in the terms file.
+    public var replacements: [Int: Int] = [:]
+    /// Occurrences of a mapped term left because they are part of a longer name, by ordinal. A surprising number here is a
+    /// reason to read before adopting.
+    public var neighboursLeft: [Int: Int] = [:]
+    /// Binary blobs not searched for names.
+    public var blobsSkippedBinary = 0
+    /// Blobs over the size cap, passed through unsearched. A scrub with any is not complete.
+    public var blobsSkippedLarge = 0
 
     /// Creates a zero report.
     public init() {}
@@ -153,7 +177,16 @@ public final class ScrubTransform {
     /// The commands to write in place of `event`.
     public func apply(_ event: FastExportEvent) throws -> [FastExportEvent] {
         switch event {
-        case .blob: return [event]
+        case .blob(var blob):
+            guard plan.replacesTerms else { return [event] }
+            if blob.data.prefix(8192).contains(0) {
+                report.blobsSkippedBinary += 1
+            } else if blob.data.count > plan.maximumBlobBytes {
+                report.blobsSkippedLarge += 1
+            } else {
+                blob.data = replace(blob.data)
+            }
+            return [.blob(blob)]
         case .commit(let commit): return try apply(commit)
         case .tag(var tag):
             if let from = tag.from {
@@ -177,13 +210,20 @@ public final class ScrubTransform {
         }
     }
 
+    private func replace(_ bytes: [UInt8]) -> [UInt8] {
+        let outcome = plan.replace(in: bytes)
+        for (ordinal, count) in outcome.replaced { report.replacements[ordinal, default: 0] += count }
+        for (ordinal, count) in outcome.neighboursLeft { report.neighboursLeft[ordinal, default: 0] += count }
+        return outcome.bytes
+    }
+
     private func message(_ bytes: [UInt8]) -> [UInt8] {
         guard let result = plan.strip(message: bytes) else {
             report.messagesSkipped += 1
-            return bytes
+            return replace(bytes)
         }
         report.trailersStripped += result.removed
-        return result.bytes
+        return replace(result.bytes)
     }
 
     private func identity(_ bytes: [UInt8]?) -> [UInt8]? {

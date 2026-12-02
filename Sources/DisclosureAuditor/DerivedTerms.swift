@@ -184,6 +184,8 @@ public struct TermsFile: Sendable {
         public let ordinal: Int
         /// Lowercased. Never reported.
         let needle: String
+        /// As written in the file, for a replacement that must match the exact case that was mapped. Never reported.
+        let spelled: String
         /// The optional public description (`FleetWatch = a device-monitoring app`), for the replacement commands.
         public let description: String?
     }
@@ -204,7 +206,7 @@ public struct TermsFile: Sendable {
                 description = String(line[range.upperBound...]).trimmingCharacters(in: .whitespaces)
             }
             guard !term.isEmpty else { continue }
-            terms.append(Term(ordinal: terms.count + 1, needle: term.lowercased(), description: description))
+            terms.append(Term(ordinal: terms.count + 1, needle: term.lowercased(), spelled: term, description: description))
         }
         return TermsFile(terms: terms)
     }
