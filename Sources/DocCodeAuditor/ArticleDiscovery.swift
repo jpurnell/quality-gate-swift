@@ -10,6 +10,9 @@ public struct Catalogue: Sendable {
 
     /// Every markdown article in the catalogue, sorted by path so runs are reproducible.
     public let articles: [URL]
+
+    /// The `.docc` directories of the module, sorted by path: where tutorials and their code files are looked for.
+    public let directories: [URL]
 }
 
 /// Finds the markdown this checker is responsible for.
@@ -29,6 +32,7 @@ public enum ArticleDiscovery {
         let manager = FileManager.default
 
         var byModule: [String: [URL]] = [:]
+        var directoriesByModule: [String: [URL]] = [:]
 
         // `Sources` is SwiftPM's convention, not its requirement. A project laid out with
         // `Source/` used to yield zero catalogues here — and zero catalogues is reported the same
@@ -42,6 +46,7 @@ public enum ArticleDiscovery {
                 let url = entry.url
                 let module = url.deletingLastPathComponent().lastPathComponent
                 byModule[module, default: []] += markdown(under: url, excluding: configuration.excludePatterns)
+                directoriesByModule[module, default: []].append(url)
                 walker.skipDescendants()
             }
         }
@@ -69,7 +74,11 @@ public enum ArticleDiscovery {
         }
 
         return byModule
-            .map { Catalogue(moduleName: $0.key, articles: $0.value.sorted { $0.path < $1.path }) }
+            .map {
+                Catalogue(
+                    moduleName: $0.key, articles: $0.value.sorted { $0.path < $1.path },
+                    directories: (directoriesByModule[$0.key] ?? []).sorted { $0.path < $1.path })
+            }
             .sorted { $0.moduleName < $1.moduleName }
     }
 

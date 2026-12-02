@@ -9,7 +9,7 @@ thing — where the fence lives — and that difference decides everything else 
 
 | Checker | Corpus | Compilation unit |
 | --- | --- | --- |
-| `doc-code` | `.docc` articles | The **article**, blocks concatenated |
+| `doc-code` | `.docc` articles, and the code files of `.docc` tutorials | The **article**, blocks concatenated; for a tutorial, the **code file** |
 | `doc-comment-code` | `///` and `/** */` doc comments in `Sources/` | The **fence**, on its own |
 
 `doc-code` assembles every checked `swift` block in a DocC article into one program and
@@ -23,6 +23,28 @@ Two consequences follow, and both are the point rather than side effects:
   The repair is a rename — `salesData`, `returnsData` — not an annotation. Prose that reuses
   a name for two different things confuses a reader too; the compiler is only the first to
   say so.
+
+## Tutorials
+
+A DocC tutorial keeps its code outside the page: each step names a file with
+`@Code(name:, file:, previousFile:)`, and DocC only displays it. `doc-code` reads every `.tutorial`
+file in a catalogue and compiles every code file a step names, so the one place in a catalogue that
+nothing compiled is covered by the checker that already covers its articles. The rules are reported
+as `doc-code.tutorial-*`, not by a checker of their own.
+
+- `doc-code.tutorial-does-not-build` (error): a code file that does not compile, reported at the `@Code`
+  that names it, with the file's own line and the compiler's message.
+- `doc-code.tutorial-missing-resource` (error): a `file:` or `previousFile:` that names nothing in the catalogue.
+- `doc-code.tutorial-previous-mismatch` (error): a `previousFile:` that is not the file of the step before it
+  for the same name. DocC renders it as a diff, so a wrong one shows a diff against the wrong code.
+- `doc-code.tutorial-unparseable` (error): a `@Code` with no `file:`, or never closed. It is reported by line,
+  never skipped.
+- `doc-code.tutorial-unreferenced-resource` (warning): a Swift file in the catalogue that no step names.
+- `doc-code.tutorial-coverage` (note): how many directives and code files were read, on every tutorial.
+
+Each code file is checked as a **complete program** (it is copied to its own `main.swift`), which is also what
+makes `previousFile:`'s diff meaningful: a step is a whole file, not a fragment. `docCode.tutorials: false`
+turns the rules off and the coverage note says so on every run.
 
 ## `doc-comment-code`, and why it is upstream
 
