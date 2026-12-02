@@ -147,7 +147,7 @@ struct ScrubPathTests {
         let names = try out(into, ["log", "--all", "--name-only", "--format="])
         #expect(!names.contains("project/"))
         #expect(!names.contains("HANDOFF.md"))
-        #expect(try git(into, ["cat-file", "-e", built.planBlob]).exitCode != 0)
+        #expect(try git(into, ["cat-file", "-e", built.planBlob]).exitCode == 1)
 
         // Kept content is byte-identical: the same blob object.
         let kept = try out(into, ["rev-parse", "main:src/a.swift"])
@@ -167,7 +167,7 @@ struct ScrubPathTests {
         #expect(try out(into, ["rev-parse", "light"]) == c1Rewritten)
         #expect(try out(into, ["rev-parse", "v1^{commit}"]) == c1Rewritten)
         // The tag on the pruned root pointed at nothing once it was gone, and is dropped, not left dangling.
-        #expect(try git(into, ["rev-parse", "--verify", "-q", "v0"]).exitCode != 0)
+        #expect(try git(into, ["rev-parse", "--verify", "-q", "v0"]).exitCode == 1)
         #expect(scrubbed.report.refsDropped == 1)
 
         // The source was not written to.

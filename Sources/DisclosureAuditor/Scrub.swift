@@ -1,9 +1,26 @@
 import Foundation
 
-/// What a scrub removes, as paths. Built from findings; never holds a matched value.
+/// The name and address a commit is rewritten to.
+public struct ScrubIdentity: Sendable, Equatable {
+    /// The display name.
+    public let name: String
+    /// The address, normally a no-reply one.
+    public let email: String
+
+    /// Creates an identity.
+    public init(name: String, email: String) {
+        self.name = name
+        self.email = email
+    }
+}
+
+/// What a scrub removes, as paths, trailers and identities. Built from findings; never holds a matched value.
 public struct ScrubPlan: Sendable, Equatable {
     private let exact: Set<[UInt8]>
     private let directories: [[UInt8]]
+    private let trailerKeys: Set<String>
+    private let identityMap: [String: ScrubIdentity]
+    private let fallbackIdentity: ScrubIdentity?
 
     /// A plan that drops the given files and everything below the given top-level directories.
     ///
@@ -11,14 +28,49 @@ public struct ScrubPlan: Sendable, Equatable {
     ///   - dropPaths: Exact repository-relative paths.
     ///   - dropDirectories: Top-level directories; everything below each is dropped. A nested directory of the same name is
     ///     not (`Sources/Foo/project/` is a module).
-    public init(dropPaths: [String] = [], dropDirectories: [String] = []) {
+    ///   - stripTrailers: Trailer keys to remove from the last paragraph of every message, matched without regard to case.
+    ///   - identityMap: Replacement identities for exact addresses (keys lowercased), applied first.
+    ///   - fallbackIdentity: What every other address that is not a no-reply address becomes. `nil` leaves addresses alone.
+    public init(
+        dropPaths: [String] = [], dropDirectories: [String] = [], stripTrailers: [String] = [],
+        identityMap: [String: ScrubIdentity] = [:], fallbackIdentity: ScrubIdentity? = nil
+    ) {
         exact = Set(dropPaths.map { Array($0.utf8) })
         directories = dropDirectories.map { Array(($0 + "/").utf8) }
+        trailerKeys = Set(stripTrailers.map { $0.lowercased() })
+        self.identityMap = Dictionary(uniqueKeysWithValues: identityMap.map { ($0.key.lowercased(), $0.value) })
+        self.fallbackIdentity = fallbackIdentity
     }
 
     /// The plan that removes companion content: what `disclosure.companion-content` reports.
     public static var companion: ScrubPlan {
         ScrubPlan(dropPaths: StructuralRules.companionFiles.sorted(), dropDirectories: ["project"])
+    }
+
+    /// The message with this plan's trailers removed, or the same bytes when there is nothing to do.
+    ///
+    /// - Returns: The new bytes and the number of trailer lines removed; `nil` when the message is not valid UTF-8, because
+    ///   rewriting text we cannot read would risk changing what we did not mean to.
+    func strip(message: [UInt8]) -> (bytes: [UInt8], removed: Int)? {
+        guard !trailerKeys.isEmpty else { return (message, 0) }
+        guard let text = String(bytes: message, encoding: .utf8) else { return nil }
+        let result = StructuralRules.strippingTrailers(from: text, keys: trailerKeys)
+        return result.removed == 0 ? (message, 0) : (Array(result.message.utf8), result.removed)
+    }
+
+    /// The identity (`Name <address> time zone`) rewritten, or `nil` when it stays as it is.
+    func rewrite(identity: [UInt8]) -> [UInt8]? {
+        guard let close = identity.lastIndex(of: 0x3E), let open = identity[..<close].lastIndex(of: 0x3C) else { return nil }
+        let address = String(decoding: identity[(open + 1)..<close], as: UTF8.self)
+        let replacement: ScrubIdentity
+        if let mapped = identityMap[address.lowercased()] {
+            replacement = mapped
+        } else if let fallback = fallbackIdentity, !StructuralRules.isNoReply(address) {
+            replacement = fallback
+        } else {
+            return nil
+        }
+        return Array("\(replacement.name) <\(replacement.email)>".utf8) + Array(identity[(close + 1)...])
     }
 
     /// Whether a path is to be dropped.
@@ -37,6 +89,12 @@ public struct ScrubReport: Equatable, Sendable {
     public var mergesCollapsed = 0
     /// Refs and annotated tags that pointed at nothing once their commit was gone.
     public var refsDropped = 0
+    /// Trailer lines removed from commit and tag messages.
+    public var trailersStripped = 0
+    /// Author, committer and tagger identities rewritten.
+    public var identitiesRewritten = 0
+    /// Messages left unchanged because they are not valid UTF-8.
+    public var messagesSkipped = 0
 
     /// Creates a zero report.
     public init() {}
@@ -98,12 +156,15 @@ public final class ScrubTransform {
         case .blob: return [event]
         case .commit(let commit): return try apply(commit)
         case .tag(var tag):
-            guard let from = tag.from else { return [event] }
-            guard let target = resolve(from) else {
-                report.refsDropped += 1
-                return []
+            if let from = tag.from {
+                guard let target = resolve(from) else {
+                    report.refsDropped += 1
+                    return []
+                }
+                tag.from = target
             }
-            tag.from = target
+            tag.message = message(tag.message)
+            tag.tagger = identity(tag.tagger)
             return [.tag(tag)]
         case .reset(var reset):
             guard let from = reset.from else { return [event] }
@@ -116,8 +177,26 @@ public final class ScrubTransform {
         }
     }
 
+    private func message(_ bytes: [UInt8]) -> [UInt8] {
+        guard let result = plan.strip(message: bytes) else {
+            report.messagesSkipped += 1
+            return bytes
+        }
+        report.trailersStripped += result.removed
+        return result.bytes
+    }
+
+    private func identity(_ bytes: [UInt8]?) -> [UInt8]? {
+        guard let bytes, let changed = plan.rewrite(identity: bytes) else { return bytes }
+        report.identitiesRewritten += 1
+        return changed
+    }
+
     private func apply(_ original: FastExportCommit) throws -> [FastExportEvent] {
         var commit = original
+        commit.message = message(original.message)
+        commit.author = identity(original.author)
+        commit.committer = identity(original.committer) ?? original.committer
         commit.changes = original.changes.compactMap(filter)
         report.changesDropped += original.changes.count - commit.changes.count
 

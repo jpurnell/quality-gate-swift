@@ -113,6 +113,58 @@ public enum StructuralRules {
         return e.contains("noreply") || e.contains("no-reply")
     }
 
+    /// `message` without the forbidden trailers in its last paragraph, and how many lines that removed.
+    ///
+    /// The last paragraph is the trailer block, found the way the commit-message hook finds it (trailing blank lines ignored,
+    /// back to the previous blank line); a one-paragraph message is a subject and is never touched. A folded trailer's
+    /// continuation lines go with it. If that empties the block, the blank line before it goes too. A message that changes
+    /// nowhere comes back byte-for-byte.
+    ///
+    /// - Parameters:
+    ///   - message: The commit message.
+    ///   - keys: Forbidden trailer keys, lowercased.
+    public static func strippingTrailers(from message: String, keys: Set<String>) -> (message: String, removed: Int) {
+        guard !keys.isEmpty else { return (message, 0) }
+        // Bytes, split on LF only: a CRLF line keeps its CR, so the message is rejoined exactly as it was read.
+        var lines = message.utf8.split(separator: 0x0A, omittingEmptySubsequences: false).map { Array($0) }
+        func isBlank(_ line: [UInt8]) -> Bool { line.allSatisfy { $0 == 0x20 || $0 == 0x09 || $0 == 0x0D } }
+        var end = lines.count
+        while end > 0, isBlank(lines[end - 1]) { end -= 1 }
+        var start = end
+        while start > 0, !isBlank(lines[start - 1]) { start -= 1 }
+        guard start > 0, start < end else { return (message, 0) }
+        var kept: [[UInt8]] = []
+        var removed = 0
+        var dropping = false
+        for line in lines[start..<end] {
+            if dropping, line.first == 0x20 || line.first == 0x09 { continue }
+            dropping = false
+            if let colon = line.firstIndex(of: 0x3A) {
+                let key = line[line.startIndex..<colon]
+                let valid = !key.isEmpty && key.allSatisfy { ($0 >= 0x30 && $0 <= 0x39) || ($0 >= 0x41 && $0 <= 0x5A) || ($0 >= 0x61 && $0 <= 0x7A) || $0 == 0x2D }
+                if valid, keys.contains(String(decoding: key, as: UTF8.self).lowercased()) {
+                    removed += 1
+                    dropping = true
+                    continue
+                }
+            }
+            kept.append(line)
+        }
+        guard removed > 0 else { return (message, 0) }
+        let tail = Array(lines[end...])
+        var head = Array(lines[..<start])
+        if kept.isEmpty {
+            while let last = head.last, isBlank(last) { head.removeLast() }
+        }
+        lines = head + kept + tail
+        var joined: [UInt8] = []
+        for (index, line) in lines.enumerated() {
+            if index > 0 { joined.append(0x0A) }
+            joined.append(contentsOf: line)
+        }
+        return (String(decoding: joined, as: UTF8.self), removed)
+    }
+
     /// The keys of the trailers a commit message carries (its last paragraph's `Key: value` lines), lowercased.
     public static func trailerKeys(in message: String) -> [String] {
         let paragraphs = message.replacingOccurrences(of: "\r\n", with: "\n")
