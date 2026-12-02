@@ -99,6 +99,9 @@ public enum RewriteEngine {
         let summary = try transformStream(from: exported, to: rewritten, transform: transform)
 
         try shell("import", #"exec /usr/bin/git -C "$1" fast-import --quiet --done < "$2""#, [destination, rewritten])
+        // What a transform dropped was still imported, as unreachable objects in the pack. A rewrite that left them there
+        // would keep the very content it removed, one `git cat-file` away.
+        try run("gc", ["-C", destination, "gc", "--prune=now", "--quiet"])
         return summary
     }
 

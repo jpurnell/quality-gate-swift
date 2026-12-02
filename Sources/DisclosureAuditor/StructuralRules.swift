@@ -8,7 +8,7 @@ public enum StructuralRules {
     // MARK: companion-content
 
     /// Top-level files that belong in the companion repository.
-    private static let companionFiles: Set<String> = [
+    static let companionFiles: Set<String> = [
         "HANDOFF.md", "MIGRATION_REPORT.md", "CLAUDE.local.md", ".claude/settings.local.json",
     ]
 
