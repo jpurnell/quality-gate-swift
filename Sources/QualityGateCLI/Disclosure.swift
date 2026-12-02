@@ -39,6 +39,12 @@ struct Disclosure: AsyncParsableCommand {
     @Flag(name: .customLong("suggest-replacements"), help: "Print a patch replacing mapped private names with their public descriptions in the current tree. Never applied.")
     var suggestReplacements = false
 
+    @Flag(name: .customLong("refresh-names"), help: "Write the names of this machine's private repositories, for disclosure.derive: siblings. The only command that uses the network.")
+    var refreshNames = false
+
+    @Option(name: .long, help: "The GitHub login to treat as the owner for --refresh-names (default: whoever `gh` is signed in as).")
+    var owner: String?
+
     @Flag(name: .long, help: "Machine-readable output.")
     var json = false
 
@@ -56,6 +62,7 @@ struct Disclosure: AsyncParsableCommand {
         let directory = FileManager.default.currentDirectoryPath
         if staged { try runHook(configuration: configuration, message: nil) ; return }
         if let commitMessageFile { try runHook(configuration: configuration, message: commitMessageFile); return }
+        if refreshNames { try runRefresh(configuration: configuration, directory: directory); return }
         if suggestReplacements { try runSuggest(configuration: configuration, directory: directory); return }
         if fleet { try runFleet(configuration: configuration, directory: directory); return }
         if flipReadiness { try runFlip(configuration: configuration, directory: directory); return }
@@ -104,6 +111,24 @@ struct Disclosure: AsyncParsableCommand {
             if d.severity != .note, let fix = d.suggestedFix { print("  fix: \(fix)") }
         }
         if outcome.exitCode != 0 { throw ExitCode(outcome.exitCode) }
+    }
+
+    /// `--refresh-names`: asks GitHub which of the owner's repositories are public (the only request that leaves this machine)
+    /// and writes the private sibling names to a file outside every repository. Prints counts, never a name.
+    private func runRefresh(configuration: Configuration, directory: String) throws {
+        var roots = root.isEmpty ? configuration.disclosure.fleetRoots : root
+        if roots.isEmpty { roots = [URL(fileURLWithPath: directory).deletingLastPathComponent().path] }
+        roots = roots.map { URL(fileURLWithPath: $0, relativeTo: URL(fileURLWithPath: directory)).standardizedFileURL.path }
+        let destination = ProcessInfo.processInfo.environment["QG_DISCLOSURE_DERIVED_NAMES"] ?? NameRefresh.defaultPath(home: NSHomeDirectory())
+        do {
+            let outcome = try NameRefresh.refresh(roots: roots, published: GitHubCLI(), ownerOverride: owner, destination: destination)
+            print("\(outcome.repositories) repositories under \(roots.count) root(s): \(outcome.public) public, \(outcome.thirdParty) clones of other people's, "
+                + "\(outcome.written) private names written to \(destination)")
+            print("Use them with `disclosure: { derive: [account, hostnames, ssh-hosts, interfaces, git-identities, siblings] }`.")
+        } catch let failure as NameRefresh.Failure {
+            print("error: disclosure: \(failure)")
+            throw ExitCode(1)
+        }
     }
 
     /// `--suggest-replacements`: the patch goes to stdout, the counts to stderr, and no file is touched.

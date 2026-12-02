@@ -58,7 +58,9 @@ public struct DerivedTerms: Sendable {
         for name in sources {
             guard let source = DerivedSource(rawValue: name) else { continue }
             guard let values = machine.values(for: source, repository: repository) else {
-                absent[source] = "could not be consulted on this machine"
+                absent[source] = source == .siblings
+                    ? "no derived-names file on this machine: run `quality-gate disclosure --refresh-names` to write it"
+                    : "could not be consulted on this machine"
                 continue
             }
             present.append(source)

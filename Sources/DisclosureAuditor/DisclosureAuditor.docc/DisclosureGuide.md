@@ -116,3 +116,11 @@ Add `--extract-to <path>` and the companion content is not discarded: the same e
 history into a new private repository (the `project/` prefix becomes the root, so `project/master_plan.md` is
 `master_plan.md`; messages and addresses are kept as written, because that repository is private). No remote is created.
 The two results partition the original: every path ends up in exactly one of them.
+
+## Private names that are not in the terms file
+
+A private repository's name in a public one is a disclosure the terms file would only catch if someone had listed it.
+`disclosure.derive: [..., siblings]` derives them instead. `quality-gate disclosure --refresh-names` asks GitHub which of your
+repositories are public and writes the names of the others (leaving out clones of other people's) to
+`~/.config/quality-gate/disclosure-derived-names`, outside every repository; the `siblings` source reads that file. It is the
+one command that uses the network, it prints counts and never a name, and if GitHub cannot be asked it writes nothing.
