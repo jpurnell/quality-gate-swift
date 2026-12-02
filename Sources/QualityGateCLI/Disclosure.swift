@@ -36,6 +36,9 @@ struct Disclosure: AsyncParsableCommand {
     @Flag(name: .long, help: "Survey every repository under --root (default: the parent directory).")
     var fleet = false
 
+    @Flag(name: .customLong("suggest-replacements"), help: "Print a patch replacing mapped private names with their public descriptions in the current tree. Never applied.")
+    var suggestReplacements = false
+
     @Flag(name: .long, help: "Machine-readable output.")
     var json = false
 
@@ -53,6 +56,7 @@ struct Disclosure: AsyncParsableCommand {
         let directory = FileManager.default.currentDirectoryPath
         if staged { try runHook(configuration: configuration, message: nil) ; return }
         if let commitMessageFile { try runHook(configuration: configuration, message: commitMessageFile); return }
+        if suggestReplacements { try runSuggest(configuration: configuration, directory: directory); return }
         if fleet { try runFleet(configuration: configuration, directory: directory); return }
         if flipReadiness { try runFlip(configuration: configuration, directory: directory); return }
         let result = try await DisclosureChecker().check(configuration: configuration)
@@ -100,6 +104,43 @@ struct Disclosure: AsyncParsableCommand {
             if d.severity != .note, let fix = d.suggestedFix { print("  fix: \(fix)") }
         }
         if outcome.exitCode != 0 { throw ExitCode(outcome.exitCode) }
+    }
+
+    /// `--suggest-replacements`: the patch goes to stdout, the counts to stderr, and no file is touched.
+    private func runSuggest(configuration: Configuration, directory: String) throws {
+        let repository = GitRepository(root: directory)
+        let note = { (text: String) in FileHandle.standardError.write(Data((text + "\n").utf8)) }
+        guard repository.isRepository, let tracked = repository.trackedFiles() else {
+            note("error: disclosure: not a git repository")
+            throw ExitCode(1)
+        }
+        let replacements: [ScrubReplacement]
+        switch TermsFile.resolve(
+            configuration: configuration.disclosure.termsPath, projectRoot: directory,
+            environment: ProcessInfo.processInfo.environment, home: NSHomeDirectory()) {
+        case .success(let (terms, _)): replacements = ScrubReplacement.mapped(in: terms)
+        case .failure(let unavailable):
+            note("error: disclosure: \(unavailable.reason)")
+            throw ExitCode(1)
+        }
+        guard !replacements.isEmpty else {
+            note("no term in the terms file has a description (`Name = a public description`), so there is nothing to replace")
+            return
+        }
+        // Companion content is moved by `scrub`, not edited; and a path that cannot be read is not searched.
+        var files: [(path: String, bytes: [UInt8])] = []
+        let base = URL(fileURLWithPath: directory).resolvingSymlinksInPath()
+        for path in tracked where !StructuralRules.isCompanionContent(path: path) {
+            // A tracked symlink can point out of the repository: read only what resolves inside it.
+            let url = base.appendingPathComponent(path).resolvingSymlinksInPath()
+            guard url.pathComponents.starts(with: base.pathComponents), let data = FileManager.default.contents(atPath: url.path) else { continue }
+            files.append((path, Array(data)))
+        }
+        let patch = ReplacementPatch.build(files: files, replacements: replacements)
+        print(patch.text, terminator: "")
+        note("\(patch.replaced.values.reduce(0, +)) replacements in \(patch.filesChanged) files; "
+            + "\(patch.neighboursLeft.values.reduce(0, +)) occurrences left because they are part of a longer name; "
+            + "\(patch.filesSkipped) files not searched. Read the diff before applying it: a replacement can leave a sentence describing something that does not exist.")
     }
 
     private func runFlip(configuration: Configuration, directory: String) throws {

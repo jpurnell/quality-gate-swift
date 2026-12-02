@@ -193,7 +193,7 @@ public final class ScrubTransform {
     ///
     /// - Parameters:
     ///   - plan: Names what to keep.
-    ///   - extractingWithPrefix: A directory prefix to remove from kept paths (`project/` becomes the root). Paths outside it
+    ///   - prefix: A directory prefix to remove from kept paths (`project/` becomes the root). Paths outside it
     ///     (`HANDOFF.md`) stay where they are.
     public init(plan: ScrubPlan, extractingWithPrefix prefix: String) {
         self.plan = plan

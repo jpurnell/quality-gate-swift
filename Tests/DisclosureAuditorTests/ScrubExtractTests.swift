@@ -45,7 +45,8 @@ struct ScrubExtractTests {
         let t = ScrubTransform(plan: plan, extractingWithPrefix: "project/")
         guard case .commit(let c) = try t.apply(commit(":10", ["project/a.md"], message: messageText)).first else { Issue.record("expected a commit"); return }
         #expect(String(decoding: c.message, as: UTF8.self) == messageText)
-        #expect(String(decoding: c.author ?? [], as: UTF8.self) == "A <a@private.example> 1 +0000")
+        guard let author = c.author else { Issue.record("the author was lost"); return }
+        #expect(String(decoding: author, as: UTF8.self) == "A <a@private.example> 1 +0000")
         #expect(t.report.trailersStripped == 0)
         #expect(t.report.identitiesRewritten == 0)
     }
