@@ -1,5 +1,7 @@
 ## [Unreleased]
 
+## [3.14.0] - 2026-12-02
+
 ### Added
 
 - **The rewrite engine behind `disclosure scrub`** (step 3a of 3; no command yet). `RewriteEngine.rewrite(source:into:transform:)` exports the branches and tags of a repository with `git fast-export`, passes each command through a transform, and replays the result with `git fast-import` into a new bare repository. It is this package's own engine rather than `git filter-repo`, so the scan and the scrub will share one definition of a leak and `scrub` needs no Python. `FastExportReader` and `FastExportWriter` read and write the stream (paths with quotes, newlines or non-ASCII bytes survive; a command they do not handle is an error that names the word and never the content). With the default transform every ref hash is reproduced exactly, which is the test that proves the parser and writer lossless; the source repository's refs are byte-identical afterwards, and a destination that already holds anything is refused. `refs/pull/*` and remote-tracking refs are never exported.
@@ -4787,7 +4789,8 @@ First pinned binary release (arm64/x86_64, for quality-gate-action). Contains ev
 - Guide document covering vision, design philosophy, architecture, and integration patterns
 
 <!-- generated:changelog-links -->
-[Unreleased]: https://github.com/jpurnell/quality-gate-swift/compare/v3.13.0...HEAD
+[Unreleased]: https://github.com/jpurnell/quality-gate-swift/compare/v3.14.0...HEAD
+[3.14.0]: https://github.com/jpurnell/quality-gate-swift/compare/v3.13.0...v3.14.0
 [3.13.0]: https://github.com/jpurnell/quality-gate-swift/compare/v3.12.0...v3.13.0
 [3.12.0]: https://github.com/jpurnell/quality-gate-swift/compare/v3.11.1...v3.12.0
 [3.11.1]: https://github.com/jpurnell/quality-gate-swift/compare/v3.11.0...v3.11.1
