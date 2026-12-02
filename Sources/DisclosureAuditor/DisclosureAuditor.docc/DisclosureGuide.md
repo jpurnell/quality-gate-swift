@@ -111,3 +111,8 @@ recomputation (every ref present, commit counts differing only by the commits th
 the original's minus exactly the plan, no dropped path anywhere in history) and scanned with `--flip-readiness`. The command
 exits 0 when verified and flippable, 1 when the scrub or its verification failed, and 2 when it verified but the result is not
 flippable, which means a name still needs a description or a decision. Nothing is pushed and nothing is deleted.
+
+Add `--extract-to <path>` and the companion content is not discarded: the same engine, run the other way, carries it with its
+history into a new private repository (the `project/` prefix becomes the root, so `project/master_plan.md` is
+`master_plan.md`; messages and addresses are kept as written, because that repository is private). No remote is created.
+The two results partition the original: every path ends up in exactly one of them.

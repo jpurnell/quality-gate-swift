@@ -1,5 +1,8 @@
 import Foundation
 import ProcessKernel
+import QualityGateLogging
+
+private let verifierLogger = Logger(subsystem: "com.quality-gate", category: "ScrubVerifier")
 
 /// The outcome of checking a scrub against the repository it came from.
 public struct ScrubVerification: Equatable, Sendable {
@@ -93,6 +96,69 @@ public enum ScrubVerifier {
         return ScrubVerification(checks: checks)
     }
 
+    /// Checks a companion extraction against the repository it came from.
+    ///
+    /// The tree at every ref must be the original's companion paths with the prefix removed, byte for byte (same objects);
+    /// commit counts must differ only by the commits that touched nothing of the companion; and no path may appear in the
+    /// result's history that is not a companion path of the original's.
+    ///
+    /// - Parameters:
+    ///   - source: The original repository.
+    ///   - destination: The extracted repository.
+    ///   - plan: Names the companion paths.
+    ///   - stripPrefix: The prefix removed from kept paths.
+    ///   - report: What the transform said it did.
+    /// - Returns: The checks that ran and whether each held.
+    public static func verifyExtraction(
+        source: String, destination: String, plan: ScrubPlan, stripPrefix: String, report: ScrubReport
+    ) -> ScrubVerification {
+        let original = GitRepository(root: source)
+        let result = GitRepository(root: destination)
+        guard let originalRefs = refs(original), let resultRefs = refs(result) else {
+            return ScrubVerification(checks: [.init(name: "refs readable", passed: false, detail: "git could not list refs")])
+        }
+        func stripped(_ path: String) -> String { path.hasPrefix(stripPrefix) ? String(path.dropFirst(stripPrefix.count)) : path }
+        var checks: [ScrubVerification.Check] = []
+
+        let lost = originalRefs.keys.filter { resultRefs[$0] == nil }
+        let extra = resultRefs.keys.filter { originalRefs[$0] == nil }
+        // A branch whose every commit touched only code has nothing to carry; a tag may go with its commit.
+        checks.append(.init(
+            name: "refs", passed: extra.isEmpty,
+            detail: "\(originalRefs.count) in the original, \(resultRefs.count) in the result, \(lost.count) without companion history, \(extra.count) unexpected"))
+
+        let before = count(original)
+        let after = count(result)
+        checks.append(.init(
+            name: "commits", passed: before != nil && after != nil && (before ?? 0) - (after ?? 0) == report.commitsPruned,
+            detail: "\(before.map(String.init) ?? "?") before, \(after.map(String.init) ?? "?") after, \(report.commitsPruned) reported pruned"))
+
+        var compared = 0
+        var wrong = 0
+        for (name, _) in originalRefs where resultRefs[name] != nil {
+            guard let expected = tree(original, name), let actual = tree(result, name) else {
+                wrong += 1
+                continue
+            }
+            compared += 1
+            let wanted = Dictionary(uniqueKeysWithValues: expected.filter { plan.shouldDrop(Array($0.key.utf8)) }.map { (stripped($0.key), $0.value) })
+            if wanted != actual { wrong += 1 }
+        }
+        checks.append(.init(
+            name: "trees", passed: wrong == 0,
+            detail: "\(compared) refs compared, \(wrong) differ from the original's companion paths"))
+
+        if let theirs = result.git(["-c", "core.quotePath=false", "log", "--branches", "--tags", "-m", "--name-only", "--format="]),
+           let ours = original.git(["-c", "core.quotePath=false", "log", "--branches", "--tags", "-m", "--name-only", "--format="]) {
+            let allowed = Set(ours.split(whereSeparator: \.isNewline).map(String.init).filter { plan.shouldDrop(Array($0.utf8)) }.map(stripped))
+            let foreign = Set(theirs.split(whereSeparator: \.isNewline).map(String.init)).subtracting(allowed).count
+            checks.append(.init(name: "only companion paths", passed: foreign == 0, detail: "\(foreign) paths in the result's history are not companion paths"))
+        } else {
+            checks.append(.init(name: "only companion paths", passed: false, detail: "git could not read history"))
+        }
+        return ScrubVerification(checks: checks)
+    }
+
     // MARK: git
 
     /// Branch and tag names to the commit they point at.
@@ -168,6 +234,7 @@ extension GitRepository {
             guard result.exitCode == 0 else { return nil }
             return try Data(contentsOf: file)
         } catch {
+            verifierLogger.debug("git could not run: \(error.localizedDescription, privacy: .public)")
             return nil
         }
     }
@@ -181,6 +248,7 @@ extension GitRepository {
             guard result.exitCode == 0 else { return nil }
             return result.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
         } catch {
+            verifierLogger.debug("git could not run: \(error.localizedDescription, privacy: .public)")
             return nil
         }
     }
