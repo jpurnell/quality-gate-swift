@@ -78,8 +78,8 @@ extension PulseRefiner {
         var scores: [String: Double] = [:]
         for (projectID, metadata) in projectMetadata {
             let runScores = metadata.map { meta -> Double in
-                let checkerResults = meta.results.map { result in
-                    (checkerID: result.checkerId, passed: result.status == .passed)
+                let checkerResults = meta.results.filter { $0.status != .skipped }.map { result in
+                    (checkerID: result.checkerId, passed: result.status.isPassing)
                 }
                 return SeverityWeight.weightedScore(checkerResults: checkerResults)
             }
