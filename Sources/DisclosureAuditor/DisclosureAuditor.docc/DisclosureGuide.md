@@ -89,3 +89,25 @@ It finds the names it is told or can derive. A client's name nobody put in the t
 the machine, so a run in CI, which is not the owner's machine, derives nothing and says so rather than reporting a clean
 tree. And there is no `--fix`: a person decides what each finding means, because an automatic replacement would need the
 very term it is hiding and would write it into the history.
+
+## Scrubbing a repository that cannot go public as it is
+
+`quality-gate disclosure scrub <repo> --into <path>` rewrites a repository's history into a new one. It is a dry run unless
+`--execute`: the same pipeline with the output discarded, so the counts are the real counts and nothing is created.
+
+What it removes is what the checker reports: companion content (`project/`, `HANDOFF.md`, `MIGRATION_REPORT.md`,
+`CLAUDE.local.md`, `.claude/settings.local.json`), the forbidden trailers (`disclosure.trailers.forbid`), addresses (every
+address that is not a no-reply one becomes the identity given with `--as "Name <address>"`) and private names. A name is
+replaced only when the terms file maps it to a public description (`HostApp = a device-monitoring app`), only in the exact
+case that was mapped, and only as a whole name: `HostAppKit` is a different thing and is counted and left. A name with no
+description is left for the scan to keep reporting.
+
+The engine is this package's own: `git fast-export`, a transform, `git fast-import`. It does not use `git filter-repo`, so the
+scan and the scrub share one definition of a leak and nothing needs installing. A commit whose changes were all dropped is
+removed and its children reparented on the nearest survivor. Only branches and tags are exported, never `refs/pull/*`.
+
+The original is only read: its refs are recorded before and after. The result is then verified against the original by
+recomputation (every ref present, commit counts differing only by the commits that became empty, the tree at every ref equal to
+the original's minus exactly the plan, no dropped path anywhere in history) and scanned with `--flip-readiness`. The command
+exits 0 when verified and flippable, 1 when the scrub or its verification failed, and 2 when it verified but the result is not
+flippable, which means a name still needs a description or a decision. Nothing is pushed and nothing is deleted.

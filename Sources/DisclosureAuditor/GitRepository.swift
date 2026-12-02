@@ -70,6 +70,10 @@ public struct GitRepository: Sendable {
         }
     }
 
+    /// Every ref and the object it points at, as git lists them: a fingerprint that is equal before and after exactly when no
+    /// ref moved. `nil` when git could not answer.
+    public func refSnapshot() -> String? { git(["for-each-ref"]) }
+
     /// Whether `root` is the top of a git working tree.
     public var isRepository: Bool { git(["rev-parse", "--git-dir"]) != nil }
 

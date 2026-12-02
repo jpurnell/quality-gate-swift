@@ -21,7 +21,8 @@ struct Disclosure: AsyncParsableCommand {
             history and exits 0 (flippable), 1 (not flippable) or 2 (could not tell: a source was absent and nothing was \
             found). --fleet surveys every repository under the given roots. Nothing here modifies a repository, and no \
             output quotes what it found.
-            """)
+            """,
+        subcommands: [DisclosureScrub.self])
 
     @Flag(name: .long, help: "Scan the tree and all of history; exit 0 flippable, 1 not, 2 could not tell.")
     var flipReadiness = false

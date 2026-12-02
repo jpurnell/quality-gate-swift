@@ -56,6 +56,19 @@ public struct ScrubPlan: Sendable, Equatable {
         ScrubPlan(dropPaths: StructuralRules.companionFiles.sorted(), dropDirectories: ["project"])
     }
 
+    /// What `scrub` does by default: removes companion content, strips the forbidden trailers, and, when given, rewrites
+    /// addresses and replaces the mapped names.
+    ///
+    /// - Parameters:
+    ///   - trailers: The forbidden trailer keys.
+    ///   - identity: What every non-no-reply address becomes; `nil` leaves addresses alone.
+    ///   - replacements: The mapped private names.
+    public static func standard(trailers: [String], identity: ScrubIdentity?, replacements: [ScrubReplacement]) -> ScrubPlan {
+        ScrubPlan(
+            dropPaths: StructuralRules.companionFiles.sorted(), dropDirectories: ["project"], stripTrailers: trailers,
+            fallbackIdentity: identity, replacements: replacements)
+    }
+
     /// The message with this plan's trailers removed, or the same bytes when there is nothing to do.
     ///
     /// - Returns: The new bytes and the number of trailer lines removed; `nil` when the message is not valid UTF-8, because
@@ -161,6 +174,8 @@ public final class ScrubTransform {
     private var stands: [String: String] = [:]
     /// Removed commits with no surviving ancestor at all.
     private var vanished: Set<String> = []
+    /// Tag refs that pointed at nothing once their commit was gone, unless a later command creates them again.
+    private var lostRefs: Set<String> = []
 
     /// What has been done so far.
     public private(set) var report = ScrubReport()
@@ -191,23 +206,36 @@ public final class ScrubTransform {
         case .tag(var tag):
             if let from = tag.from {
                 guard let target = resolve(from) else {
-                    report.refsDropped += 1
+                    lose("refs/tags/" + tag.name)
                     return []
                 }
                 tag.from = target
             }
+            restore("refs/tags/" + tag.name)
             tag.message = message(tag.message)
             tag.tagger = identity(tag.tagger)
             return [.tag(tag)]
         case .reset(var reset):
             guard let from = reset.from else { return [event] }
             guard let target = resolve(from) else {
-                report.refsDropped += 1
+                lose(reset.ref)
                 return []
             }
+            restore(reset.ref)
             reset.from = target
             return [.reset(reset)]
         }
+    }
+
+    /// A tag ref has nothing to point at. Counted only if nothing creates it again: git exports a commit reachable from a tag
+    /// as `commit refs/tags/<name>` even when the annotated tag follows.
+    private func lose(_ ref: String) {
+        guard lostRefs.insert(ref).inserted else { return }
+        report.refsDropped += 1
+    }
+
+    private func restore(_ ref: String) {
+        if lostRefs.remove(ref) != nil { report.refsDropped -= 1 }
     }
 
     private func replace(_ bytes: [UInt8]) -> [UInt8] {
@@ -265,16 +293,20 @@ public final class ScrubTransform {
     /// Keeps the commit, or removes it when its changes were all dropped.
     private func finish(_ commit: FastExportCommit, original: FastExportCommit, parent: String?) -> [FastExportEvent] {
         let becameEmpty = !original.changes.isEmpty && commit.changes.isEmpty
-        guard becameEmpty, commit.merges.isEmpty, let mark = original.mark else { return [.commit(commit)] }
+        guard becameEmpty, commit.merges.isEmpty, let mark = original.mark else {
+            restore(commit.ref)
+            return [.commit(commit)]
+        }
         report.commitsPruned += 1
         guard let parent else {
             vanished.insert(mark)
             // git exports a commit reachable only from a tag as `commit refs/tags/<name>`: with nothing before it, the tag has
             // nowhere to point. A branch is different: later commits on it still create it.
-            if original.ref.hasPrefix("refs/tags/") { report.refsDropped += 1 }
+            if original.ref.hasPrefix("refs/tags/") { lose(original.ref) }
             return []
         }
         stands[mark] = parent
+        restore(original.ref)
         // The ref may exist only because of this commit (the first on a branch): point it at what survives.
         return [.reset(FastExportReset(ref: original.ref, from: parent))]
     }
@@ -306,17 +338,35 @@ public struct ScrubResult: Equatable, Sendable {
 /// Rewrites a repository into a new one with a plan applied.
 public enum Scrubber {
 
+    /// What `scrub` would do, without creating anything: the same pipeline with the output discarded.
+    ///
+    /// - Parameters:
+    ///   - source: A repository. Never written to.
+    ///   - plan: What to remove.
+    /// - Returns: The counts, and what the plan would remove.
+    /// - Throws: ``RewriteError``, ``FastExportError`` or ``ScrubError``.
+    public static func dryRun(source: String, plan: ScrubPlan) throws -> ScrubResult {
+        let transform = ScrubTransform(plan: plan)
+        let summary = try RewriteEngine.dryRun(source: source, transform: transform.apply)
+        return ScrubResult(summary: summary, report: transform.report)
+    }
+
     /// Applies `plan` to the branches and tags of `source`, writing a new bare repository at `destination`.
     ///
     /// - Parameters:
     ///   - source: A repository. Never written to.
     ///   - destination: Where the new repository goes; must not exist or be empty.
     ///   - plan: What to remove.
+    ///   - workingTree: Make the result an ordinary repository with the source's current branch checked out, so the tree can
+    ///     be scanned. Otherwise it is bare.
     /// - Returns: The counts, and what the plan removed.
     /// - Throws: ``RewriteError``, ``FastExportError`` or ``ScrubError``.
-    public static func scrub(source: String, into destination: String, plan: ScrubPlan) throws -> ScrubResult {
+    public static func scrub(source: String, into destination: String, plan: ScrubPlan, workingTree: Bool = false) throws -> ScrubResult {
         let transform = ScrubTransform(plan: plan)
-        let summary = try RewriteEngine.rewrite(source: source, into: destination, transform: transform.apply)
+        let branch = workingTree ? GitRepository(root: source).git(["symbolic-ref", "--short", "-q", "HEAD"])?
+            .trimmingCharacters(in: .whitespacesAndNewlines) : nil
+        let summary = try RewriteEngine.rewrite(
+            source: source, into: destination, checkingOut: branch, transform: transform.apply)
         return ScrubResult(summary: summary, report: transform.report)
     }
 }
