@@ -87,6 +87,36 @@ struct DerivedTermsTests {
         #expect(m.classify("built for ZEPHYRCORPKit").map(\.termOrdinal) == [1])
         #expect(m.classify("nothing here").isEmpty)
     }
+
+    private let authored = FakeMachine(table: [
+        .account: ["testowner", "/Users/testowner"], .gitIdentities: ["Test Owner", "owner@example.net"],
+    ])
+
+    @Test("an attribution line carrying only the owner's name is authorship, not a leak")
+    func attributionIsNotALeak() {
+        let m = matcher(authored)
+        #expect(m.classify("//  Created by Test Owner on 2026-04-10.").isEmpty)
+        #expect(m.classify("// Copyright (c) 2026 Test Owner. All rights reserved.").isEmpty)
+        #expect(m.classify(" * Created by Test Owner on 2026-04-10.").isEmpty)
+        #expect(m.classify("# Copyright 2026 Test Owner").isEmpty)
+        #expect(m.classify("Copyright (c) 2026 Test Owner").isEmpty)
+    }
+
+    @Test("the same name anywhere else is still a finding")
+    func nameElsewhereIsStillFound() {
+        let m = matcher(authored)
+        #expect(m.classify("let owner = \"Test Owner\"").map(\.derivedSource) == ["git-identities"])
+        #expect(m.classify("// Ask Test Owner about this").map(\.derivedSource) == ["git-identities"])
+        #expect(m.classify("see the Copyright holder, Test Owner").map(\.derivedSource) == ["git-identities"])
+        #expect(m.classify("Created by Test Owner in a string").map(\.derivedSource) == ["git-identities"])
+    }
+
+    @Test("an attribution line that also carries an address or a home path is still a finding")
+    func attributionWithMoreIsFound() {
+        let m = matcher(authored)
+        #expect(m.classify("// Created by Test Owner <owner@example.net>").map(\.derivedSource) == ["git-identities"])
+        #expect(m.classify("// Created by Test Owner in /Users/testowner/work").contains { $0.derivedSource == "account" })
+    }
 }
 
 enum DisclosureConfigDefaults {

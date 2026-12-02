@@ -33,6 +33,8 @@ Four rules are structural: they look at a path or a line and nothing else.
 - `local-hostname` (under `disclosure.`): a `.local` name. Swift members named `local` are not host names.
 - `disclosure.derived`: a value this machine says is its own. The account is matched as a home path
   (`/Users/<account>`), never as a bare name, because the owner's public login appears in every repository URL.
+  The owner's name on an attribution line (`// Created by …`, `// Copyright …`, a LICENSE's `Copyright …`) is authorship, not a
+  finding; an address or a home path on that line, and the same name anywhere else, still are.
 
 `disclosure.term` needs a terms file. It lives outside the repository, because a list of the names being hidden, committed to
 the repository they are hidden from, is the index an attacker would look for first.

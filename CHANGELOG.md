@@ -1,5 +1,9 @@
 ## [Unreleased]
 
+### Changed
+
+- **The owner's own name on an attribution line is no longer a `derived` finding.** `// Created by <name> on …`, `// Copyright …` and a `Copyright …` line (a LICENSE) credit an author; the repository carries that name when public, so flagging it was noise. On SwiftCLIKit it cut 229 tree findings to 1 (all Xcode-template headers). Only the name is exempt: an address, a home path or a term on the same line still matches, and the same name anywhere else (code, prose, a string) is still found. The scan and the commit hooks share the rule.
+
 ### Fixed
 - **The pulse counted a run as passed only when every checker's status was `passed`.** One skipped checker or one warning
   disqualified the run, so a day of 392 clean runs out of 453 was recorded as 6. `passedRuns`, `failedRuns`, the pass-rate
