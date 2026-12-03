@@ -1,5 +1,12 @@
 ## [Unreleased]
 
+### Added
+
+- **`machineCorpusPath` in `~/.quality-gate/config.yml`.** A repo whose `consistency:` section names no `corpusPath`
+  now takes the machine's, so a tracked config need not carry a home-directory path to be recorded. Before, such a
+  repo recorded nothing and `consistency` passed as skipped. A repo's own `corpusPath` still wins, and a project with
+  no `consistency:` section is not enrolled.
+
 ### Changed
 
 - **The owner's own name on an attribution line is no longer a `derived` finding.** `// Created by <name> on …`, `// Copyright …` and a `Copyright …` line (a LICENSE) credit an author; the repository carries that name when public, so flagging it was noise. On SwiftCLIKit it cut 229 tree findings to 1 (all Xcode-template headers). Only the name is exempt: an address, a home path or a term on the same line still matches, and the same name anywhere else (code, prose, a string) is still found. The scan and the commit hooks share the rule.

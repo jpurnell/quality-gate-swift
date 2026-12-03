@@ -42,6 +42,44 @@ struct ConfigResolverTests {
         return (repo, overlay, global)
     }
 
+    // MARK: - The machine's corpus path
+
+    private func resolveCorpusPath(repo repoYAML: String?, global globalYAML: String) throws -> String? {
+        let (repo, _, global) = try makeLayout()
+        if let repoYAML { _ = try write(repoYAML, to: repo, named: ".quality-gate.yml") }
+        _ = try write(globalYAML, to: global, named: "config.yml")
+        let resolver = ConfigResolver(
+            repoRoot: repo, userGlobalConfigURL: global.appendingPathComponent("config.yml"))
+        return try resolver.resolve().configuration.consistency.corpusPath
+    }
+
+    @Test("a repo that declares consistency without a corpus takes the machine's")
+    func machineCorpusFillsTheGap() throws {
+        let path = try resolveCorpusPath(
+            repo: "consistency:\n  projectID: Demo", global: "machineCorpusPath: /machine/corpus")
+        #expect(path == "/machine/corpus")
+    }
+
+    @Test("a corpus the repo names wins over the machine's")
+    func repoCorpusWins() throws {
+        let path = try resolveCorpusPath(
+            repo: "consistency:\n  corpusPath: /repo/corpus", global: "machineCorpusPath: /machine/corpus")
+        #expect(path == "/repo/corpus")
+    }
+
+    @Test("a repo with no consistency block is not enrolled by the machine's corpus")
+    func noBlockStaysOut() throws {
+        #expect(try resolveCorpusPath(repo: "parallelWorkers: 2", global: "machineCorpusPath: /machine/corpus") == nil)
+        #expect(try resolveCorpusPath(repo: nil, global: "machineCorpusPath: /machine/corpus") == nil)
+    }
+
+    @Test("only the user's own file can name the machine's corpus")
+    func repoCannotNameIt() throws {
+        let path = try resolveCorpusPath(
+            repo: "machineCorpusPath: /repo/says\nconsistency:\n  projectID: Demo", global: "parallelWorkers: 2")
+        #expect(path == nil)
+    }
+
     // MARK: - Precedence table
 
     @Test("repo section beats overlay and global")
