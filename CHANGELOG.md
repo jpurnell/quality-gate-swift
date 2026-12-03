@@ -1,5 +1,9 @@
 ## [Unreleased]
 
+## [3.14.1] - 2026-12-02
+
+The pi release: pulses count passed runs correctly, and a repo can be recorded without naming the corpus in a tracked file.
+
 ### Added
 
 - **`machineCorpusPath` in `~/.quality-gate/config.yml`.** A repo whose `consistency:` section names no `corpusPath`
@@ -4809,7 +4813,8 @@ First pinned binary release (arm64/x86_64, for quality-gate-action). Contains ev
 - Guide document covering vision, design philosophy, architecture, and integration patterns
 
 <!-- generated:changelog-links -->
-[Unreleased]: https://github.com/jpurnell/quality-gate-swift/compare/v3.14.0...HEAD
+[Unreleased]: https://github.com/jpurnell/quality-gate-swift/compare/v3.14.1...HEAD
+[3.14.1]: https://github.com/jpurnell/quality-gate-swift/compare/v3.14.0...v3.14.1
 [3.14.0]: https://github.com/jpurnell/quality-gate-swift/compare/v3.13.0...v3.14.0
 [3.13.0]: https://github.com/jpurnell/quality-gate-swift/compare/v3.12.0...v3.13.0
 [3.12.0]: https://github.com/jpurnell/quality-gate-swift/compare/v3.11.1...v3.12.0
