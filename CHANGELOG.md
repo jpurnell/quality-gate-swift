@@ -1,5 +1,10 @@
 ## [Unreleased]
 
+### Fixed
+
+- **`make install` copied one resource bundle,** leaving the others beside the installed binary as an earlier install
+  had left them. It now runs `scripts/deploy-local.sh`, which installs every bundle the build produced.
+
 ## [3.14.1] - 2026-12-02
 
 The pi release: pulses count passed runs correctly, and a repo can be recorded without naming the corpus in a tracked file.
