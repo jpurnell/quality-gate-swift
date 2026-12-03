@@ -108,9 +108,17 @@ public struct ConfigProvenance: Sendable, Equatable {
 /// Sections are atomic: a layer that declares a section owns every key in it;
 /// lower layers never deep-merge into it. Merging happens on raw YAML nodes,
 /// so configuration fields added later inherit overlay support automatically.
+///
+/// The one exception is where the corpus is on this machine. A tracked repo file cannot say
+/// (the path is one machine's), so the user-global file's top-level `machineCorpusPath` fills
+/// `consistency.corpusPath` when the effective `consistency` section declares none. A project
+/// with no `consistency` section is not enrolled by it.
 public struct ConfigResolver: Sendable {
     /// File name of a repository's own configuration.
     public static let repoConfigFileName = ".quality-gate.yml"
+
+    /// The user-global key naming this machine's corpus.
+    public static let machineCorpusPathKey = "machineCorpusPath"
 
     /// Location of the repo-layer config file.
     public let repoConfigURL: URL
@@ -166,6 +174,7 @@ public struct ConfigResolver: Sendable {
         var mergedPairs: [(Node, Node)] = []
         var claimed: Set<String> = []
         var provenance = ConfigProvenance()
+        var machineCorpusPath: Node?
 
         for layer in layers {
             guard let url = layer.url,
@@ -176,10 +185,24 @@ public struct ConfigResolver: Sendable {
             case .userGlobal: provenance.userGlobalConfigPath = url.path
             case .builtin: break
             }
-            for (key, value) in try topLevelEntries(of: url) where !claimed.contains(key.0) {
+            let entries = try topLevelEntries(of: url)
+            if layer.origin == .userGlobal {
+                machineCorpusPath = entries.first { $0.0.0 == Self.machineCorpusPathKey }?.1
+            }
+            for (key, value) in entries
+            where key.0 != Self.machineCorpusPathKey && !claimed.contains(key.0) {
                 claimed.insert(key.0)
                 provenance.sections[key.0] = layer.origin
                 mergedPairs.append((key.1, value))
+            }
+        }
+
+        if let machineCorpusPath {
+            mergedPairs = mergedPairs.map { pair in
+                guard pair.0.string == "consistency", case .mapping(var section) = pair.1,
+                      section["corpusPath"] == nil else { return pair }
+                section["corpusPath"] = machineCorpusPath
+                return (pair.0, .mapping(section))
             }
         }
 
