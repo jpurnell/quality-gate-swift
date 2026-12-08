@@ -166,6 +166,9 @@ struct ForeignModeAcceptanceTests {
     @Test("a foreign sweep leaves the upstream pristine and records foreign-identity telemetry")
     func foreignSweepPristineWithTelemetry() throws {
         let sandbox = try makeSandbox()
+        // The corpus the overlay names is outside the upstream, so it has to exist: the gate
+        // creates a corpus only inside the project it is checking.
+        try FileManager.default.createDirectory(at: sandbox.corpus, withIntermediateDirectories: true)
         try writeOverlayConfig("""
         legibility:
           useIndexStore: false

@@ -203,6 +203,8 @@ struct CorpusPathAcceptanceTests {
                 """,
             gitignore: ".build/\n.ijs-corpus/\n")
         defer { try? FileManager.default.removeItem(at: fixture.base) } // silent: temp fixture cleanup
+        // Not created beforehand: a local corpus is the one root the first run makes.
+        #expect(!exists(".ijs-corpus", in: fixture))
 
         let run = try runGate(["--no-cache", "--check", "recursion"], in: fixture)
 
@@ -221,13 +223,148 @@ struct CorpusPathAcceptanceTests {
 
             """)
         defer { try? FileManager.default.removeItem(at: fixture.base) } // silent: temp fixture cleanup
+        try FileManager.default.createDirectory(
+            at: fixture.base.appendingPathComponent("corpus"), withIntermediateDirectories: true)
 
         let run = try runGate(["--no-cache", "--check", "recursion"], in: fixture)
 
         #expect(run.exitCode == 0)
+        #expect(!run.output.contains("Telemetry NOT written"))
         #expect(FileManager.default.fileExists(
             atPath: fixture.base.appendingPathComponent("corpus/telemetry/Demo").path))
         #expect(try porcelain(in: fixture) == "")
+    }
+
+    // MARK: - A root outside the project is never created
+
+    private func occurrences(of needle: String, in text: String) -> Int {
+        text.components(separatedBy: needle).count - 1
+    }
+
+    @Test("a corpus that does not exist is not created: said once, and the run still passes")
+    func missingCorpusIsNotCreated() throws {
+        let fixture = try makeFixture(config: """
+            consistency:
+              corpusPath: ../corpus
+              projectID: Demo
+
+            """)
+        defer { try? FileManager.default.removeItem(at: fixture.base) } // silent: temp fixture cleanup
+
+        let run = try runGate(["--strict", "--no-cache", "--check", "recursion"], in: fixture)
+
+        let corpus = fixture.base.appendingPathComponent("corpus").path
+        #expect(run.exitCode == 0)
+        #expect(run.output.contains("[recursion]"))
+        #expect(occurrences(of: "Telemetry NOT written: no corpus exists at '\(corpus)'", in: run.output) == 1)
+        #expect(run.output.contains("this is not a failure of the run"))
+        // The registration advisory would be the same fact a second time.
+        #expect(!run.output.contains("could not be read"))
+        #expect(!FileManager.default.fileExists(atPath: corpus))
+        #expect(try FileManager.default.contentsOfDirectory(atPath: fixture.base.path).sorted()
+            == ["Demo", "qg-home"])
+        #expect(try porcelain(in: fixture) == "")
+    }
+
+    @Test("an absolute corpus path that does not exist is not created either")
+    func missingAbsoluteCorpusIsNotCreated() throws {
+        let base = FileManager.default.temporaryDirectory
+            .appendingPathComponent("corpus-path-absent-\(UUID().uuidString)", isDirectory: true)
+        let missing = base.appendingPathComponent("corpus").path
+        let fixture = try makeFixture(config: """
+            consistency:
+              corpusPath: \(missing)
+              projectID: Demo
+
+            """)
+        defer { try? FileManager.default.removeItem(at: fixture.base) } // silent: temp fixture cleanup
+
+        let run = try runGate(["--no-cache", "--check", "recursion"], in: fixture)
+
+        #expect(run.exitCode == 0)
+        #expect(occurrences(of: "Telemetry NOT written: no corpus exists at", in: run.output) == 1)
+        #expect(!FileManager.default.fileExists(atPath: base.path))
+    }
+
+    @Test("a local corpus is created in a linked worktree's own root when the main checkout has none")
+    func localCorpusIsCreatedInsideTheWorktree() throws {
+        let fixture = try makeFixture(
+            config: """
+                consistency:
+                  corpusPath: .ijs-corpus
+                  projectID: Demo
+
+                """,
+            gitignore: ".build/\n.ijs-corpus/\n.claude/\n")
+        defer { try? FileManager.default.removeItem(at: fixture.base) } // silent: temp fixture cleanup
+        let worktree = try addNestedWorktree(to: fixture)
+
+        let run = try runGate(["--no-cache", "--check", "recursion"], in: worktree)
+
+        #expect(run.exitCode == 0)
+        #expect(!run.output.contains("Telemetry NOT written"))
+        #expect(exists(".ijs-corpus/telemetry/Demo", in: worktree))
+        #expect(!exists(".ijs-corpus", in: fixture))
+        #expect(try porcelain(in: worktree) == "")
+    }
+
+    // MARK: - Linked worktrees
+
+    /// Adds a linked worktree at `<root>/.claude/worktrees/fix`, the shape that failed.
+    private func addNestedWorktree(to fixture: Fixture) throws -> Fixture {
+        let worktree = fixture.root.appendingPathComponent(".claude/worktrees/fix", isDirectory: true)
+        try runGit(["worktree", "add", "-q", "-b", "fix", worktree.path], in: fixture.root)
+        return Fixture(base: fixture.base, root: worktree, home: fixture.home)
+    }
+
+    @Test("from a worktree under .claude/worktrees, telemetry reaches the corpus beside the main checkout")
+    func nestedWorktreeWritesToTheRealCorpus() throws {
+        let fixture = try makeFixture(
+            config: """
+                consistency:
+                  corpusPath: ../corpus
+                  projectID: Demo
+
+                """,
+            gitignore: ".build/\n.claude/\n")
+        defer { try? FileManager.default.removeItem(at: fixture.base) } // silent: temp fixture cleanup
+        try FileManager.default.createDirectory(
+            at: fixture.base.appendingPathComponent("corpus"), withIntermediateDirectories: true)
+        let worktree = try addNestedWorktree(to: fixture)
+
+        let run = try runGate(["--no-cache", "--check", "recursion"], in: worktree)
+
+        #expect(run.exitCode == 0)
+        #expect(run.output.contains("[recursion]"))
+        #expect(!run.output.contains("Telemetry NOT written"))
+        #expect(FileManager.default.fileExists(
+            atPath: fixture.base.appendingPathComponent("corpus/telemetry/Demo").path))
+        // Where the relative path lands from the worktree. This is the directory that was created.
+        #expect(!exists(".claude/worktrees/corpus", in: fixture))
+        #expect(try porcelain(in: worktree) == "")
+    }
+
+    @Test("from a worktree with no corpus anywhere, nothing is created and the run says so once")
+    func nestedWorktreeWithNoCorpusCreatesNothing() throws {
+        let fixture = try makeFixture(
+            config: """
+                consistency:
+                  corpusPath: ../corpus
+                  projectID: Demo
+
+                """,
+            gitignore: ".build/\n.claude/\n")
+        defer { try? FileManager.default.removeItem(at: fixture.base) } // silent: temp fixture cleanup
+        let worktree = try addNestedWorktree(to: fixture)
+
+        let run = try runGate(["--strict", "--no-cache", "--check", "recursion"], in: worktree)
+
+        #expect(run.exitCode == 0)
+        #expect(occurrences(of: "Telemetry NOT written: no corpus exists at", in: run.output) == 1)
+        #expect(!exists(".claude/worktrees/corpus", in: fixture))
+        #expect(!FileManager.default.fileExists(atPath: fixture.base.appendingPathComponent("corpus").path))
+        #expect(try FileManager.default.contentsOfDirectory(
+            atPath: fixture.root.appendingPathComponent(".claude/worktrees").path) == ["fix"])
     }
 
     // MARK: - Visibility

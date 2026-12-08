@@ -852,7 +852,11 @@ struct QualityGateCLI: AsyncParsableCommand {
         // Printed here rather than inside a Reporter because it is not a result: JSON and
         // SARIF consumers have no use for it, and it must stay out of the diagnostic list
         // so it cannot affect error or warning counts under --strict.
-        if outputFormat == .terminal, !runEnvironment.isForeign {
+        //
+        // Not printed when telemetry was refused for a missing root: that step has already said
+        // so, once, and "could not be read" beside it is the same fact a second time.
+        if outputFormat == .terminal, !runEnvironment.isForeign,
+           corpusLocation.unwritableRoot(projectRoot: configuration.resolvedProjectRoot) == nil {
             let presence = corpusLocation.usablePath.map { path in
                 CorpusPresenceProbe.probe(
                     corpusPath: path,
@@ -981,6 +985,13 @@ struct QualityGateCLI: AsyncParsableCommand {
         guard let corpusPath = try ConfiguredCorpus.path(
             flag: nil, configuration: configuration, tag: "ijs") else {
             print("[ijs] No corpus configured — skip not recorded.")
+            return
+        }
+
+        // Same rule as telemetry: a corpus outside the project is written to only if it exists.
+        guard configuration.corpusLocation()
+            .writableRoot(projectRoot: configuration.resolvedProjectRoot) != nil else {
+            print("[ijs] Skip not recorded: no corpus exists at '\(corpusPath)', and the gate creates one only inside the project.")
             return
         }
 

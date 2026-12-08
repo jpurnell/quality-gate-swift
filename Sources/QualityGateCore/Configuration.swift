@@ -69,6 +69,12 @@ public struct ScorerWeightsConfig: Sendable, Codable, Equatable {
 /// ```
 public struct ConsistencyCheckerConfig: Sendable, Equatable {
     /// Path to the IJS corpus directory. nil means IJS is not configured.
+    ///
+    /// Absolute, or relative to the project root. A relative path that names no directory from
+    /// a linked git worktree is tried again from the main checkout, so `../corpus`
+    /// means the same corpus from both. A corpus inside the project root (a local one, ignored
+    /// by git) is created by the first run. One outside it must already exist: the gate never
+    /// creates a corpus outside the project it is checking. See ``CorpusLocation``.
     public var corpusPath: String?
     /// A key `consistency:` carried that this schema does not define. See ``UnknownConfigurationKeys``.
     public var unknownKeys: UnknownConfigurationKeys?

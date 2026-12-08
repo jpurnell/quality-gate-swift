@@ -44,8 +44,9 @@ enum TelemetryEmission {
         // The write boundary resolves for itself rather than trusting the caller to have
         // refused: this is the function that created `${ORG_JUDGEMENT_CORPUS:-}/telemetry/…`
         // inside two repositories, by handing the configured string to `CorpusPath` as read.
+        let location = configuration.corpusLocation()
         let corpusPath: String
-        switch configuration.corpusLocation() {
+        switch location {
         case .unconfigured:
             return
         case .rejected(let problem):
@@ -54,6 +55,16 @@ enum TelemetryEmission {
                 Data("\n[ijs] Telemetry NOT written: \(problem.message)\n".utf8))
             return
         case .usable(let path):
+            // Every writer below creates the directories it needs, the root included. That is
+            // right for a local corpus inside the project and wrong anywhere else, where a root
+            // that is not there is a path that resolved to the wrong place. See
+            // `CorpusLocation.writableRoot(projectRoot:)`.
+            guard location.writableRoot(projectRoot: configuration.resolvedProjectRoot) != nil else {
+                logger.notice("telemetry not written: no corpus at \(path, privacy: .public)")
+                FileHandle.standardError.write(
+                    Data("\n[ijs] \(CorpusLocation.missingRootNote(path: path))\n".utf8))
+                return
+            }
             corpusPath = path
         }
 

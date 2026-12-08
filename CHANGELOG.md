@@ -13,8 +13,36 @@
   `Hermeticity.temporal`, because an entry's expiry depends on the date. Seven rule ids are added to
   `rule-registry.json`; none is mapped to a control.
 
+### Changed
+
+- **The gate creates a corpus only inside the project it is checking.** A missing corpus root is created when, and only
+  when, the configured path resolves strictly inside the project root: the local setup (`corpusPath: .ijs-corpus`,
+  ignored by git), whose first run still creates it. A path that resolves outside (`../corpus`, an
+  absolute path elsewhere) is written to only if a directory is already there. Where none is, the run prints
+  `[ijs] Telemetry NOT written: no corpus exists at '<path>'` once on stderr, records nothing, and its verdict and exit
+  code are unchanged; the corpus registration block is not printed beside it. Before, the telemetry writer created
+  whatever path it was handed. Inside is judged after symbolic links are resolved; the project root itself, and a path
+  that `..` or a link carries out of it, are outside. In a linked worktree the project root is that worktree's own.
+
 ### Fixed
 
+- **A relative `corpusPath` did not resolve from a linked git worktree below the main checkout.** From
+  `<repo>/.claude/worktrees/<name>`, `../corpus` named `<repo>/.claude/worktrees/corpus`:
+  `consistency` reported that nothing was compared, and the telemetry writer created that directory and wrote the
+  run's records into it. A relative path that names no directory from a linked worktree is now resolved from the same
+  place in the main checkout (found with `git rev-parse --git-dir --git-common-dir --show-prefix`) and used if a
+  directory is there. A path that resolves from the project root is used as it was, so the main checkout, a worktree
+  beside it and an absolute path are unchanged. A directory left behind by an earlier run still exists and is still
+  what the relative path resolves to: remove it, after moving its `telemetry/` into the corpus, for the worktree to
+  reach the real one.
+- **`release-readiness` refused a release pushed as `HEAD:<ref>`.** `git push --atomic origin HEAD:refs/heads/main
+  refs/tags/0.7.0` was refused with `release-tag-unpushed` ("exists locally but is not in this push and is not on the
+  remote") although the tag was in the push. git passes the local side of a refspec to a `pre-push` hook as typed, so
+  that line begins `HEAD`, and the ref-list reader required `refs/` there and rejected the whole list; under
+  `--release-boundary` a rejected list is an empty push. It is the form a linked worktree has to use, since it cannot
+  check out `main`, and the rule's own suggested fix (`git push --atomic origin HEAD <tag>`) produced it too. The
+  reader now requires four fields, a `refs/` remote ref and two hexadecimal object ids, and names a tag by its remote
+  ref. A push that documents a version whose tag is neither in the push nor on the remote is still refused.
 - **`make install` copied one resource bundle,** leaving the others beside the installed binary as an earlier install
   had left them. It now runs `scripts/deploy-local.sh`, which installs every bundle the build produced.
 
