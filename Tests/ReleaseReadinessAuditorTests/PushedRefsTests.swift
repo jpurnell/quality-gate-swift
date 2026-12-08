@@ -57,6 +57,45 @@ struct PushedRefsTests {
         #expect(PushedRefs.parse("main aaaa111 main bbbb222") == nil)
     }
 
+    @Test("The local side is whatever was typed: HEAD, a revision expression, or (delete)")
+    func localSideNeedNotBeARefName() throws {
+        // `git push origin HEAD:refs/heads/main refs/tags/0.7.0` — the only way to release from a
+        // linked worktree, which cannot check out `main` — reaches the hook exactly like this.
+        // Git resolves the *remote* side to a full ref name and passes the local side through.
+        let zero = String(repeating: "0", count: 40)
+        let head = String(repeating: "a", count: 40)
+        let refs = try #require(PushedRefs.parse("""
+        HEAD \(head) refs/heads/main \(String(repeating: "b", count: 40))
+        refs/tags/0.7.0 \(head) refs/tags/0.7.0 \(zero)
+        HEAD~1 \(String(repeating: "c", count: 40)) refs/heads/previous \(zero)
+        (delete) \(zero) refs/tags/0.1.0 \(String(repeating: "d", count: 40))
+        """))
+
+        #expect(refs.count == 4)
+        #expect(refs[0].localRef == "HEAD")
+        #expect(refs[0].tagName == nil)
+        #expect(refs[1].tagName == "0.7.0")
+        #expect(refs[3].isDeletion)
+    }
+
+    @Test("A tag is named by the ref it becomes on the remote")
+    func tagIsNamedByItsRemoteRef() throws {
+        // `git push origin HEAD:refs/tags/0.7.0` publishes a tag whose local side is not a tag.
+        let refs = try #require(PushedRefs.parse(
+            "HEAD \(String(repeating: "a", count: 40)) refs/tags/0.7.0 \(String(repeating: "0", count: 40))"))
+
+        #expect(refs[0].tagName == "0.7.0")
+    }
+
+    @Test("Four words are not a ref list unless the remote side is a ref and both ids are hex")
+    func fourFieldsAreNotEnough() {
+        #expect(PushedRefs.parse("HEAD is now at 9e71887a") == nil)
+        #expect(PushedRefs.parse("HEAD aaaa111 main bbbb222") == nil)
+        #expect(PushedRefs.parse("HEAD notahash refs/heads/main bbbb222") == nil)
+        #expect(PushedRefs.parse("HEAD aaaa111 refs/heads/main notahash") == nil)
+        #expect(PushedRefs.parse("refs/heads/main aaaa111 refs/heads/main zzzz999") == nil)
+    }
+
     @Test("A terminal is never read, so a manual run cannot hang waiting for EOF")
     func terminalIsNeverRead() {
         #expect(PushedRefs.fromStandardInput(isTerminal: true) == nil)
