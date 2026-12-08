@@ -231,6 +231,10 @@ let package = Package(
             targets: ["PrivacyManifestChecker"]
         ),
         .library(
+            name: "CryptoAlgorithmChecker",
+            targets: ["CryptoAlgorithmChecker"]
+        ),
+        .library(
             name: "ControlMapping",
             targets: ["ControlMapping"]
         ),
@@ -1212,6 +1216,20 @@ let package = Package(
                 "IndexStoreInfra","PrivacyManifestChecker"]
         ),
         .target(
+            name: "CryptoAlgorithmChecker",
+            dependencies: [
+                .product(name: "QualityGateLogging", package: "quality-gate-types"),
+                "IndexStoreInfra",
+                "QualityGateCore",
+                .product(name: "SwiftSyntax", package: "swift-syntax"),
+                .product(name: "SwiftParser", package: "swift-syntax"),
+            ]
+        ),
+        .testTarget(
+            name: "CryptoAlgorithmCheckerTests",
+            dependencies: ["CryptoAlgorithmChecker", "QualityGateCore"]
+        ),
+        .target(
             name: "ControlMapping",
             dependencies: [
                 .product(name: "QualityGateLogging", package: "quality-gate-types"),
@@ -1305,6 +1323,7 @@ let package = Package(
                 "DuplicationAuditor",
                 "KeychainSecretsChecker",
                 "PrivacyManifestChecker",
+                "CryptoAlgorithmChecker",
                 "ControlMapping",
                 "SafetyAuditor",
                 "BuildChecker",

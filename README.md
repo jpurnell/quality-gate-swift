@@ -2,7 +2,7 @@
 
 **Static analysis for Swift 6, built on SwiftSyntax and the index store — plus three checkers that ask whether your documentation still compiles, still runs, and still tells the truth.**
 
-51 checkers for correctness, safety, concurrency and security. AST-based rather than regex, so rules understand scope, type context and control flow. Terminal, JSON, SARIF and Xcode output. It runs its own checkers on every commit and every push.
+52 checkers for correctness, safety, concurrency and security. AST-based rather than regex, so rules understand scope, type context and control flow. Terminal, JSON, SARIF and Xcode output. It runs its own checkers on every commit and every push.
 
 > **Looking for testers.** If you try this and it misfires on your code, that is the most useful thing you can send — open an issue with the snippet. False positives are tracked and published per checker; see [Checkers report their own precision](#3-checkers-report-their-own-precision).
 
@@ -216,8 +216,8 @@ Per-checker sample counts and false-positive rates, with every override classifi
 - **Modular** — every checker an independent SPM module with its own test target and DocC catalogue, so you can depend on one without the rest
 
 <!-- generated:scale -->
-- **130 targets** — 65 source, 65 test
-- **52 registered checkers**
+- **132 targets** — 66 source, 66 test
+- **53 registered checkers**
 <!-- /generated:scale -->
 
 - **Structured output** — terminal, JSON, SARIF 2.1.0, and Xcode Build Phase format
@@ -275,6 +275,7 @@ swift package plugin quality-gate
 | `gpu-safety` | GPUSafetyAuditor | Metal kernels that index by thread id with no bound, and dispatches that round up — the conditions for silent out-of-bounds reads and writes |
 | `keychain-secrets` | KeychainSecretsChecker | Credentials/tokens written to `UserDefaults` (plaintext plist, backup-swept) instead of the Keychain — key- and value-name secret detection with a Bool/Int-value guard |
 | `privacy-manifest` | PrivacyManifestChecker | App targets missing or with a malformed `PrivacyInfo.xcprivacy` — opt-in by app detection, so pure SPM libraries are skipped |
+| `crypto-algorithm` | CryptoAlgorithmChecker | Advisory (never gates): 256-bit elliptic-curve use, `Insecure.*`, TLS `curves` without the post-quantum hybrid and `_RSA` keys under 3072 bits that `cryptography-inventory.json` does not cover |
 | `hig-auditor` | HIGAuditor | Apple Human Interface Guidelines compliance for SwiftUI views |
 <!-- /generated:checker-table-safety-security -->
 

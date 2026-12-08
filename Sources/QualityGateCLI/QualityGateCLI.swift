@@ -52,6 +52,7 @@ import SmellPack
 import DuplicationAuditor
 import KeychainSecretsChecker
 import PrivacyManifestChecker
+import CryptoAlgorithmChecker
 import ControlMapping
 import CorpusKit
 import IJSAggregator
@@ -233,6 +234,8 @@ struct QualityGateCLI: AsyncParsableCommand {
             BoundedIOAuditor(),
             KeychainSecretsChecker(config: configuration.keychainSecrets),
             PrivacyManifestChecker(config: configuration.privacyManifest),
+            // Report-only: every finding is a note, so it cannot change a run's verdict.
+            CryptoAlgorithmChecker(),
             ControlMappingValidator(),
             ComplexityAnalyzer(),
             LegibilityAnalyzer(),

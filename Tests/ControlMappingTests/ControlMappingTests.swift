@@ -173,6 +173,15 @@ struct ControlMappingTests {
         #expect(ControlMappingResources.registryRuleIds().contains(ruleId))
     }
 
+    @Test("the registry lists every rule id the crypto-algorithm checker emits", arguments: [
+        "crypto-algorithm.classical-curve", "crypto-algorithm.insecure-primitive",
+        "crypto-algorithm.tls-classical-group", "crypto-algorithm.tls-hybrid-missing",
+        "crypto-algorithm.rsa-key-size", "crypto-algorithm.inventory-malformed", "crypto-algorithm.coverage",
+    ])
+    func registryListsCryptoAlgorithmRules(ruleId: String) {
+        #expect(ControlMappingResources.registryRuleIds().contains(ruleId))
+    }
+
     @Test("the registry stays sorted and free of repeats, so a diff shows what was added")
     func registryIsSorted() throws {
         struct Registry: Decodable { let ruleIds: [String] }

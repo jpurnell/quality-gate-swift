@@ -1,5 +1,18 @@
 ## [Unreleased]
 
+### Added
+
+- **`crypto-algorithm`, a report-only checker for classical and broken cryptography** (`CryptoAlgorithmChecker`). In
+  non-test code it reports `P256.Signing`, `P256.KeyAgreement`, `Curve25519.Signing` and `Curve25519.KeyAgreement`; any
+  member of `Insecure`; a `curves = [...]` assignment that lists `.x25519` or `.secp256r1`, or does not list
+  `.x25519_MLKEM768`; and an `_RSA` key size below 3072 bits where the size is a literal. An exception is recorded in
+  `cryptography-inventory.json` at the project root, with an owner and a `reviewBy` date, and covers the files its
+  `sourcePatterns` match through that date. No comment silences a finding. A missing inventory covers nothing; one that
+  cannot be used is reported with the reason and covers nothing. Every diagnostic is a note and the status is always
+  passed, so no run's verdict changes, with or without `--strict`. It is in the default set and declares
+  `Hermeticity.temporal`, because an entry's expiry depends on the date. Seven rule ids are added to
+  `rule-registry.json`; none is mapped to a control.
+
 ### Fixed
 
 - **`make install` copied one resource bundle,** leaving the others beside the installed binary as an earlier install
