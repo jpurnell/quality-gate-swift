@@ -26,13 +26,43 @@ enum CryptoSiteScanner {
     /// The hybrid key-exchange group, as swift-nio-ssl spells it on `NIOTLSCurve`.
     static let hybridGroup = "x25519_MLKEM768"
 
+    /// SwiftSigning's signer for a counterparty that accepts only ES256.
+    ///
+    /// ## Why a type from another package is named here
+    ///
+    /// Every other name this scanner knows is swift-crypto's. A package that signs ES256 through
+    /// SwiftSigning writes none of them: `P256.Signing` is inside the dependency, and the
+    /// consumer's source says `DictatedES256Signer`. The curve is the same and the reason for an
+    /// inventory entry is the same, so the fenced names are sites too. Otherwise moving a use
+    /// behind the fence would also move it out of sight.
+    static let fencedSigner = "DictatedES256Signer"
+
+    /// The enum whose case names that algorithm.
+    static let fencedAlgorithmType = "SignatureAlgorithm"
+
+    /// The case: ECDSA over P-256 with SHA-256, raw value `ES256`.
+    static let fencedAlgorithmCase = "ecdsaP256SHA256"
+
+    /// The modules a file must import for a bare `.ecdsaP256SHA256` to be read as that case.
+    static let fencedModules: Set<String> = ["SwiftSigning", "SwiftSigningCrypto"]
+
+    /// Whether a site's subject is one of the fenced names rather than a swift-crypto one.
+    static func isFenced(subject: String) -> Bool {
+        subject == fencedSigner || subject.hasSuffix(".\(fencedAlgorithmCase)")
+    }
+
     /// Every flagged site in `source`, in line then column order.
     ///
     /// - Parameter source: The text of one Swift file.
     /// - Returns: The sites found. Nothing here consults the inventory.
     static func scan(source: String) -> [CryptoSite] {
         let tree = Parser.parse(source: source)
-        let visitor = CryptoSiteVisitor(converter: SourceLocationConverter(fileName: "", tree: tree))
+        let imports = Set(tree.statements.compactMap { statement in
+            statement.item.as(ImportDeclSyntax.self)?.path.first?.name.text
+        })
+        let visitor = CryptoSiteVisitor(
+            converter: SourceLocationConverter(fileName: "", tree: tree),
+            importsFencedPackage: !imports.isDisjoint(with: fencedModules))
         visitor.walk(tree)
         return visitor.sites.sorted { lhs, rhs in
             lhs.line != rhs.line ? lhs.line < rhs.line : lhs.column < rhs.column
@@ -84,21 +114,71 @@ final class CryptoSiteVisitor: SyntaxVisitor {
     /// The sites found so far, in visit order.
     private(set) var sites: [CryptoSite] = []
 
-    init(converter: SourceLocationConverter) {
+    /// Whether the file imports `SwiftSigning` or `SwiftSigningCrypto`.
+    private let importsFencedPackage: Bool
+
+    init(converter: SourceLocationConverter, importsFencedPackage: Bool = false) {
         self.converter = converter
+        self.importsFencedPackage = importsFencedPackage
         super.init(viewMode: .sourceAccurate)
     }
 
     // MARK: - Namespaces, in expression and in type position
 
     override func visit(_ node: MemberAccessExprSyntax) -> SyntaxVisitorContinueKind {
+        let member = node.declName.baseName.text
         if let base = node.base, let namespace = Self.lastComponent(of: base) {
-            recordNamespaceUse(namespace: namespace, member: node.declName.baseName.text, at: Syntax(node))
+            recordNamespaceUse(namespace: namespace, member: member, at: Syntax(node))
+        }
+        recordFencedMember(node, member: member)
+        return .visitChildren
+    }
+
+    // MARK: - The fenced ES256
+
+    /// `Module.DictatedES256Signer`, `SignatureAlgorithm.ecdsaP256SHA256`, and a bare
+    /// `.ecdsaP256SHA256` where the file imports the package that defines it.
+    ///
+    /// The bare form is the one that needs the import. A case name resolves against whatever
+    /// type the context expects, which the syntax does not say, and another library's enum may
+    /// well have a case of this name. The qualified form and the signer type say what they are.
+    private func recordFencedMember(_ node: MemberAccessExprSyntax, member: String) {
+        if member == CryptoSiteScanner.fencedSigner, node.base != nil {
+            record(CryptoAlgorithmRule.classicalCurve, subject: member, at: Syntax(node.declName))
+        } else if member == CryptoSiteScanner.fencedAlgorithmCase {
+            if let base = node.base {
+                guard Self.lastComponent(of: base) == CryptoSiteScanner.fencedAlgorithmType else { return }
+                record(
+                    CryptoAlgorithmRule.classicalCurve,
+                    subject: "\(CryptoSiteScanner.fencedAlgorithmType).\(member)", at: Syntax(node))
+            } else if importsFencedPackage {
+                record(CryptoAlgorithmRule.classicalCurve, subject: ".\(member)", at: Syntax(node))
+            }
+        }
+    }
+
+    /// The signer written on its own in an expression: an initializer call or a static member's base.
+    override func visit(_ node: DeclReferenceExprSyntax) -> SyntaxVisitorContinueKind {
+        // A member's own name is a `DeclReferenceExprSyntax` too, and `recordFencedMember` has it.
+        if node.baseName.text == CryptoSiteScanner.fencedSigner,
+           node.parent?.as(MemberAccessExprSyntax.self)?.declName.id != node.id {
+            record(CryptoAlgorithmRule.classicalCurve, subject: node.baseName.text, at: Syntax(node))
+        }
+        return .visitChildren
+    }
+
+    /// The signer in type position: an annotation, a parameter, a generic argument.
+    override func visit(_ node: IdentifierTypeSyntax) -> SyntaxVisitorContinueKind {
+        if node.name.text == CryptoSiteScanner.fencedSigner {
+            record(CryptoAlgorithmRule.classicalCurve, subject: node.name.text, at: Syntax(node))
         }
         return .visitChildren
     }
 
     override func visit(_ node: MemberTypeSyntax) -> SyntaxVisitorContinueKind {
+        if node.name.text == CryptoSiteScanner.fencedSigner {
+            record(CryptoAlgorithmRule.classicalCurve, subject: node.name.text, at: Syntax(node.name))
+        }
         let namespace: String?
         if let identifier = node.baseType.as(IdentifierTypeSyntax.self) {
             namespace = identifier.name.text

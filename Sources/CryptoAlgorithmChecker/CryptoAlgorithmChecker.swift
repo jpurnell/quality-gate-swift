@@ -195,6 +195,8 @@ public struct CryptoAlgorithmChecker: QualityChecker, Sendable {
             return "List `.\(CryptoSiteScanner.hybridGroup)` and drop the 256-bit-class groups"
         case CryptoAlgorithmRule.rsaKeySize:
             return "Use \(CryptoSiteScanner.minimumRSABits) bits or more, or a post-quantum algorithm"
+        case CryptoAlgorithmRule.classicalCurve where CryptoSiteScanner.isFenced(subject: site.subject):
+            return "Move to a post-quantum or hybrid algorithm when the counterparty accepts one"
         default:
             return "Move to a post-quantum or hybrid algorithm"
         }
@@ -203,6 +205,11 @@ public struct CryptoAlgorithmChecker: QualityChecker, Sendable {
     /// What a site is, as the opening of its message.
     private static func description(of site: CryptoSite) -> String {
         switch site.rule {
+        case CryptoAlgorithmRule.classicalCurve where CryptoSiteScanner.isFenced(subject: site.subject):
+            return "`\(site.subject)` is SwiftSigning's fenced ES256, ECDSA over P-256, offered for the "
+                + "case where a counterparty dictates it and accepts nothing else: classical 256-bit "
+                + "elliptic-curve cryptography all the same, so this use needs an inventory entry with a "
+                + "review date"
         case CryptoAlgorithmRule.classicalCurve:
             return "`\(site.subject)` is classical 256-bit-class elliptic-curve cryptography, "
                 + "which a quantum computer large enough to run Shor's algorithm breaks"

@@ -181,6 +181,59 @@ struct CryptoAlgorithmCheckerTests {
         #expect(coverage.message.contains("0 covered"))
     }
 
+    // MARK: - The fenced ES256
+
+    /// One source per form of the fenced ES256, each producing exactly one site.
+    static let fencedFixtures: [(subject: String, source: String)] = [
+        ("DictatedES256Signer", "let signer = try DictatedES256Signer(pemRepresentation: issued)"),
+        ("SignatureAlgorithm.ecdsaP256SHA256", "let algorithm = SignatureAlgorithm.ecdsaP256SHA256"),
+        (".ecdsaP256SHA256", "import SwiftSigning; let policy = Policy(algorithm: .ecdsaP256SHA256)"),
+    ]
+
+    @Test("each form of the fenced ES256 is a classical-curve note that says what it is", arguments: fencedFixtures.indices)
+    func fencedIsReported(index: Int) throws {
+        let fixture = Self.fencedFixtures[index]
+        let found = findings(try evaluate([file(fixture.source)]))
+        #expect(found.count == 1)
+        let diagnostic = try #require(found.first)
+        #expect(diagnostic.ruleId == CryptoAlgorithmRule.classicalCurve)
+        #expect(diagnostic.severity == .note)
+        #expect(diagnostic.message.contains("`\(fixture.subject)`"))
+        #expect(diagnostic.message.contains("fenced ES256"))
+        #expect(diagnostic.message.contains("a counterparty dictates"))
+        #expect(diagnostic.message.contains("needs an inventory entry with a review date"))
+        #expect(diagnostic.message.contains("there is no cryptography-inventory.json"))
+        let fix = try #require(diagnostic.suggestedFix)
+        #expect(fix.contains("cryptography-inventory.json"))
+        #expect(fix.contains("reviewBy"))
+    }
+
+    @Test("each form is covered by an in-date entry naming its file, as any other finding is", arguments: fencedFixtures.indices)
+    func fencedIsCovered(index: Int) throws {
+        let inventory = try InventoryFixtures.inventory(patterns: [Self.path])
+        let diagnostics = try evaluate([file(Self.fencedFixtures[index].source)], inventory: .loaded(inventory))
+        #expect(findings(diagnostics).isEmpty)
+        let coverage = try #require(diagnostics.first { $0.ruleId == CryptoAlgorithmRule.coverage })
+        #expect(coverage.message.contains("0 reported"))
+        #expect(coverage.message.contains("1 covered"))
+    }
+
+    @Test("an entry naming another file does not cover the fenced signer")
+    func fencedNeedsItsOwnEntry() throws {
+        let inventory = try InventoryFixtures.inventory(patterns: ["Sources/Other/**"])
+        let found = findings(try evaluate([file(Self.fencedFixtures[0].source)], inventory: .loaded(inventory)))
+        #expect(found.count == 1)
+        #expect(try #require(found.first).message.contains("sourcePatterns match this file"))
+    }
+
+    @Test("the fenced signer in test code is not reported")
+    func fencedInTestsIsNotReported() throws {
+        let found = findings(try evaluate([
+            file(Self.fencedFixtures[0].source, at: "Tests/AppTests/SigningTests.swift"),
+        ]))
+        #expect(found.isEmpty)
+    }
+
     @Test("every message names what was written")
     func messagesNameTheSubject() throws {
         let expected = ["`P256.Signing`", "`Curve25519.KeyAgreement`", "`Insecure.SHA1`", "`.x25519`",

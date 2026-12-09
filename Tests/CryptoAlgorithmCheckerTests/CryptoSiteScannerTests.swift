@@ -78,6 +78,92 @@ struct CryptoSiteScannerTests {
         #expect(sites(source).isEmpty)
     }
 
+    // MARK: - The fenced ES256 of SwiftSigning
+
+    @Test("the dictated-counterparty signer is a site wherever it is referred to", arguments: [
+        ("let signer = try DictatedES256Signer(pemRepresentation: issued)", 18),
+        ("let signer: DictatedES256Signer = try make()", 13),
+        ("let kind = DictatedES256Signer.algorithm", 12),
+        ("let signer = try SwiftSigningCrypto.DictatedES256Signer(pemRepresentation: issued)", 37),
+        ("func sign(with signer: SwiftSigningCrypto.DictatedES256Signer) {}", 43),
+        ("let signers: [DictatedES256Signer] = []", 15),
+    ])
+    func dictatedSigner(source: String, column: Int) throws {
+        let found = sites(source)
+        #expect(found.count == 1)
+        let site = try #require(found.first)
+        #expect(site.rule == CryptoAlgorithmRule.classicalCurve)
+        #expect(site.subject == "DictatedES256Signer")
+        #expect(site.line == 1)
+        #expect(site.column == column)
+    }
+
+    @Test("the qualified algorithm case is a site with or without an import")
+    func qualifiedAlgorithmCase() throws {
+        let found = sites("let algorithm = SignatureAlgorithm.ecdsaP256SHA256")
+        #expect(found.count == 1)
+        let site = try #require(found.first)
+        #expect(site.rule == CryptoAlgorithmRule.classicalCurve)
+        #expect(site.subject == "SignatureAlgorithm.ecdsaP256SHA256")
+        #expect(sites("let algorithm = SwiftSigning.SignatureAlgorithm.ecdsaP256SHA256").count == 1)
+    }
+
+    @Test("a bare .ecdsaP256SHA256 is a site only in a file that imports the package", arguments: [
+        "import SwiftSigning", "import SwiftSigningCrypto", "@testable import SwiftSigning",
+        "import enum SwiftSigning.SignatureAlgorithm",
+    ])
+    func bareCaseWithImport(importLine: String) throws {
+        let found = sites("""
+        \(importLine)
+        let policy = Policy(algorithm: .ecdsaP256SHA256)
+        """)
+        #expect(found.count == 1)
+        let site = try #require(found.first)
+        #expect(site.rule == CryptoAlgorithmRule.classicalCurve)
+        #expect(site.subject == ".ecdsaP256SHA256")
+        #expect(site.line == 2)
+    }
+
+    @Test("a bare case in a switch pattern is a site too")
+    func bareCaseInAPattern() {
+        #expect(sites("""
+        import SwiftSigning
+        switch algorithm {
+        case .ecdsaP256SHA256: break
+        default: break
+        }
+        """).count == 1)
+    }
+
+    @Test("without the import a bare .ecdsaP256SHA256 could be anyone's enum, and is not a site", arguments: [
+        "let policy = Policy(algorithm: .ecdsaP256SHA256)",
+        "import Foundation\nimport SwiftSigningExtras\nlet policy = Policy(algorithm: .ecdsaP256SHA256)",
+        "let algorithm = Other.ecdsaP256SHA256",
+    ])
+    func bareCaseWithoutImport(source: String) {
+        #expect(sites(source).isEmpty)
+    }
+
+    @Test("a name that is only mentioned, or only resembles these, is not a site", arguments: [
+        "// DictatedES256Signer and SignatureAlgorithm.ecdsaP256SHA256 are fenced",
+        "let name = \"DictatedES256Signer uses SignatureAlgorithm.ecdsaP256SHA256\"",
+        "/// Use ``DictatedES256Signer``.\nfunc documented() {}",
+        "let signer = DictatedES256SignerMock()",
+        "let signer: MyDictatedES256Signer = make()",
+        "let algorithm = SignatureAlgorithm.ecdsaP384SHA384",
+        "import SwiftSigning\nlet algorithm: SignatureAlgorithm = .ecdsaP384SHA384",
+        "let signer = factory.dictatedES256Signer",
+    ])
+    func mentionsAndLookalikes(source: String) {
+        #expect(sites(source).isEmpty)
+    }
+
+    @Test("declaring the type is not using it; referring to it inside its own package is")
+    func declarationIsNotAUse() {
+        #expect(sites("public struct DictatedES256Signer {}").isEmpty)
+        #expect(sites("public struct DictatedES256Signer { static let one = DictatedES256Signer() }").count == 1)
+    }
+
     // MARK: - Insecure primitives
 
     @Test("a member of Insecure is a site, named in full", arguments: [

@@ -5,7 +5,8 @@ import Foundation
 /// Held in one place so the checker, its tests and `rule-registry.json` name the same strings.
 enum CryptoAlgorithmRule {
 
-    /// `P256.Signing`, `P256.KeyAgreement`, `Curve25519.Signing` or `Curve25519.KeyAgreement`.
+    /// `P256.Signing`, `P256.KeyAgreement`, `Curve25519.Signing` or `Curve25519.KeyAgreement`;
+    /// or SwiftSigning's fenced ES256, `DictatedES256Signer` and `SignatureAlgorithm.ecdsaP256SHA256`.
     static let classicalCurve = "crypto-algorithm.classical-curve"
 
     /// Any member of CryptoKit / swift-crypto's `Insecure` namespace.

@@ -1,5 +1,19 @@
 ## [Unreleased]
 
+## [3.15.1] - 2026-12-08
+
+### Fixed
+
+- **`crypto-algorithm` lost sight of ES256 signed through SwiftSigning's fenced signer.** The checker matches
+  swift-crypto's type names, and a package that signs with `DictatedES256Signer` writes no `P256` type, so moving a use
+  behind the fence also removed its finding. `crypto-algorithm.classical-curve` now also reports `DictatedES256Signer`
+  (as a type, an initializer call or the base of a member, module-qualified or not), `SignatureAlgorithm.ecdsaP256SHA256`,
+  and a bare `.ecdsaP256SHA256` in a file that imports `SwiftSigning` or `SwiftSigningCrypto`. The message says the use
+  is the fenced ES256 for a counterparty that dictates it and that it needs an inventory entry with a review date. An
+  entry in `cryptography-inventory.json` covers it as it covers any other finding, and it is still a note that changes
+  no verdict. A bare case in a file without that import is not reported, a declaration of the type is not a use, and
+  the names are judged the same way inside SwiftSigning as anywhere else.
+
 ## [3.15.0] - 2026-12-08
 
 A checker joins the default set, and two defects that only showed from a linked git worktree are fixed.
@@ -4863,7 +4877,8 @@ First pinned binary release (arm64/x86_64, for quality-gate-action). Contains ev
 - Guide document covering vision, design philosophy, architecture, and integration patterns
 
 <!-- generated:changelog-links -->
-[Unreleased]: https://github.com/jpurnell/quality-gate-swift/compare/v3.15.0...HEAD
+[Unreleased]: https://github.com/jpurnell/quality-gate-swift/compare/v3.15.1...HEAD
+[3.15.1]: https://github.com/jpurnell/quality-gate-swift/compare/v3.15.0...v3.15.1
 [3.15.0]: https://github.com/jpurnell/quality-gate-swift/compare/v3.14.1...v3.15.0
 [3.14.1]: https://github.com/jpurnell/quality-gate-swift/compare/v3.14.0...v3.14.1
 [3.14.0]: https://github.com/jpurnell/quality-gate-swift/compare/v3.13.0...v3.14.0

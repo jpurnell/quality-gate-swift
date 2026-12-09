@@ -16,7 +16,7 @@ it cannot change whether a run passes, with or without `--strict`. It is in the 
 
 | Rule ID | Reports | Severity |
 |---|---|---|
-| `crypto-algorithm.classical-curve` | `P256.Signing`, `P256.KeyAgreement`, `Curve25519.Signing` or `Curve25519.KeyAgreement`, in expression or type position, module-qualified or under `SecureEnclave` | note |
+| `crypto-algorithm.classical-curve` | `P256.Signing`, `P256.KeyAgreement`, `Curve25519.Signing` or `Curve25519.KeyAgreement`, in expression or type position, module-qualified or under `SecureEnclave`. Also SwiftSigning's fenced ES256: `DictatedES256Signer` as a type, an initializer call or the base of a member; `SignatureAlgorithm.ecdsaP256SHA256`; and a bare `.ecdsaP256SHA256` in a file that imports `SwiftSigning` or `SwiftSigningCrypto` | note |
 | `crypto-algorithm.insecure-primitive` | Any member of `Insecure`, such as `Insecure.MD5` or `Insecure.SHA1` | note |
 | `crypto-algorithm.tls-classical-group` | A `curves = [...]` assignment that lists `.x25519` or `.secp256r1`, once per group | note |
 | `crypto-algorithm.tls-hybrid-missing` | A `curves = [...]` assignment that does not list `.x25519_MLKEM768` | note |
@@ -41,6 +41,15 @@ The checker reads one file at a time and resolves no types. That fixes what it c
 
 - A name is matched as written. A `typealias` for `P256.Signing`, or a project type that happens
   to be called `Insecure`, is read by its spelling.
+- `DictatedES256Signer` and `SignatureAlgorithm.ecdsaP256SHA256` are SwiftSigning's names, not
+  swift-crypto's. A package that signs ES256 through them writes no `P256` type, so they are
+  reported under the same rule and covered by an inventory entry in the same way. The message
+  says the use is the fenced ES256 for a counterparty that dictates it. A bare `.ecdsaP256SHA256`
+  is reported only where the file imports `SwiftSigning` or `SwiftSigningCrypto`, because a case
+  name alone does not say whose enum it belongs to; the cost is that a bare case in a file that
+  reaches the type through a re-export, or inside the `SwiftSigning` module itself, is not seen.
+  Declaring a type of that name is not a use. A comment or a string that mentions a name is not
+  one either.
 - A `curves` assignment is judged only when its right-hand side is an array literal whose
   elements are all written as members (`.x25519` or `NIOTLSCurve.x25519`) and at least one is a
   group `NIOTLSCurve` defines. `curves = nil`, `curves = []`, `curves = preferred`, and a list
