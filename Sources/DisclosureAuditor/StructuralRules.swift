@@ -1,4 +1,5 @@
 import Foundation
+import QualityGateCore
 
 /// The rules that need no list, no machine and no network: they look at a path or at a line and nothing else.
 ///
@@ -67,6 +68,37 @@ public enum StructuralRules {
         case (169, 254): return true           // link-local
         default: return false
         }
+    }
+
+    // MARK: justified address
+
+    /// The keyword every auditor in this package accepts on a justification comment.
+    public static let justificationKeyword = "Justification:"
+
+    /// Extensions of files in which `//` starts a comment, so a justification can sit on the line above.
+    static let lineCommentExtensions: Set<String> = [
+        "swift", "c", "h", "cc", "cpp", "cxx", "hpp", "m", "mm", "java", "kt", "kts", "js", "mjs", "ts", "tsx", "go", "rs", "cs",
+    ]
+
+    /// Whether a file is source in which a `//` comment can sit on the line above a finding.
+    public static func supportsJustification(path: String) -> Bool {
+        guard let dot = path.lastIndex(of: "."), path[path.index(after: dot)...].allSatisfy({ $0 != "/" }) else { return false }
+        return lineCommentExtensions.contains(path[path.index(after: dot)...].lowercased())
+    }
+
+    /// The reason a private address is justified, from the line directly above it, or `nil` when it is not.
+    ///
+    /// The grammar is the one the concurrency auditor reads: the whole line is a `//` comment that contains
+    /// `Justification:`, and what follows (with the joining colon or dash removed) is the reason. An empty reason, one under eight words or
+    /// a stock phrase (`JustificationValidator`, as in every other auditor) does not justify. The comment covers the one line below it and nothing further, and only in a file where `//` is a comment.
+    public static func justification(above previous: String?, path: String) -> String? {
+        guard let previous, supportsJustification(path: path) else { return nil }
+        let trimmed = previous.trimmingCharacters(in: .whitespaces)
+        guard trimmed.hasPrefix("//"), trimmed.contains(justificationKeyword) else { return nil }
+        let reason = InlineMarker.reason(in: trimmed, after: justificationKeyword)
+        // The bar every other auditor holds a justification to: a non-empty reason of at least eight words that is not
+        // a stock phrase.
+        return InlineMarker.rejection(of: reason) == nil ? reason : nil
     }
 
     // MARK: local-hostname

@@ -1,5 +1,31 @@
 ## [Unreleased]
 
+## [3.16.0] - 2026-12-09
+
+### Added
+
+- **`disclosure.private-address` accepts a justification for an address under test.** A test that proves a library
+  refuses a private or link-local address has to contain one, and the only exception was a per-path `disclosure.allow`.
+  A `// Justification: <reason>` comment on the line directly above the address now excuses that line, with the grammar
+  the concurrency auditor reads (a whole-line `//` comment containing `Justification:`) and the bar every auditor holds
+  a reason to (`JustificationValidator`: at least eight words, not a stock phrase). It excuses `private-address` only, never a
+  name, host, home path, term, companion content, trailer or secret on the same line; covers the next line only; and
+  applies only in files where `//` is a comment (swift, c, cpp, m, java, kt, js, ts, go, rs, cs). Without a valid reason the
+  finding stands.
+- **Justified lines stay visible.** The checker emits one `disclosure.justified` note per excused line (path, line and the
+  reason, never the address) and the coverage note carries the count; `--flip-readiness` prints a "justified under test"
+  line with the tree and history counts. The same rule applies to the pre-commit hook's staged diff.
+- **History is judged per commit, on that commit's own diff.** An added line is justified when the line above it in that
+  commit's file (an added line, or the one line of context git shows) is a valid justification. A bare address in an
+  older commit therefore stays a finding in the history scan even after a later commit adds the comment: the blob that
+  carried it was published without one. The remedies are a history rewrite (`disclosure scrub`) or leaving the finding
+  for a repository that is not being flipped. A justified line in history is counted once per commit that added it.
+
+### Changed
+
+- `Package.resolved`: the pins for DesignTokens 0.23.0 and swift-cli-kit 3.0.0 moved to their rebuilt revisions at the
+  same versions.
+
 ### Fixed
 
 - **The documentation checkers skipped a toolchain shim on `PATH` and fell back to Xcode's compiler.** swiftly's
@@ -4901,7 +4927,8 @@ First pinned binary release (arm64/x86_64, for quality-gate-action). Contains ev
 - Guide document covering vision, design philosophy, architecture, and integration patterns
 
 <!-- generated:changelog-links -->
-[Unreleased]: https://github.com/jpurnell/quality-gate-swift/compare/v3.15.1...HEAD
+[Unreleased]: https://github.com/jpurnell/quality-gate-swift/compare/v3.16.0...HEAD
+[3.16.0]: https://github.com/jpurnell/quality-gate-swift/compare/v3.15.1...v3.16.0
 [3.15.1]: https://github.com/jpurnell/quality-gate-swift/compare/v3.15.0...v3.15.1
 [3.15.0]: https://github.com/jpurnell/quality-gate-swift/compare/v3.14.1...v3.15.0
 [3.14.1]: https://github.com/jpurnell/quality-gate-swift/compare/v3.14.0...v3.14.1

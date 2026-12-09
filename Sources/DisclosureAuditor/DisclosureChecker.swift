@@ -12,7 +12,8 @@ import QualityGateLogging
 /// | Rule ID | What it flags |
 /// |---|---|
 /// | `disclosure.companion-content` | a tracked `project/`, `HANDOFF.md`, `MIGRATION_REPORT.md`, `CLAUDE.local.md`, `.claude/settings.local.json` |
-/// | `disclosure.private-address` | an RFC 1918, tailnet or link-local address in a tracked text file |
+/// | `disclosure.private-address` | an RFC 1918, tailnet or link-local address in a tracked text file, unless a `// Justification: <reason>` comment on the line above says it is an address under test |
+/// | `disclosure.justified` | a note: one per private address that comment excused, with its reason |
 /// | `local-hostname` (under `disclosure.`) | a `.local` host name |
 /// | `disclosure.derived` | this machine's account, hosts or committing identities in a tracked file |
 /// | `disclosure.term` | a term from the owner's terms file |
@@ -106,6 +107,14 @@ public struct DisclosureChecker: QualityChecker, Sendable {
             diagnostics.append(Diagnostic(
                 severity: .note, message: "allow entry in use for \(entry.path): \(entry.reason)", filePath: entry.path,
                 ruleId: "disclosure.allow"))
+        }
+        for item in scan.justified {
+            diagnostics.append(Diagnostic(
+                severity: .note, message: "private address justified in place: \(item.reason)", filePath: item.path,
+                lineNumber: item.line, ruleId: "disclosure.justified"))
+        }
+        if !scan.justified.isEmpty {
+            notes.append("\(scan.justified.count) private-address finding\(scan.justified.count == 1 ? "" : "s") justified by a `// Justification:` comment (listed as disclosure.justified)")
         }
         notes.append("scope: working tree only (\(scan.filesScanned) files read, \(scan.filesSkipped) skipped); history is `disclosure --flip-readiness`")
         diagnostics.append(Diagnostic(

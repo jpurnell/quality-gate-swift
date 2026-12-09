@@ -131,20 +131,27 @@ public struct GitRepository: Sendable {
     ///
     /// One git invocation for the whole batch, so the cost is the diffs and not the process starts. Callers batch to keep
     /// the output bounded by the size of a few commits, never by the size of history.
-    public func addedLines(in commits: [String]) -> [(commit: String, path: String, line: String)]? {
+    public func addedLines(in commits: [String]) -> [(commit: String, path: String, line: String, previous: String?)]? {
         guard !commits.isEmpty else { return [] }
-        guard let out = git(["show", "-U0", "--format=%x01%H", "--no-color", "--no-ext-diff"] + commits) else { return nil }
-        var lines: [(String, String, String)] = []
+        guard let out = git(["show", "-U1", "--format=%x01%H", "--no-color", "--no-ext-diff"] + commits) else { return nil }
+        var lines: [(String, String, String, String?)] = []
         var commit = ""
         var path = ""
+        var previous: String?
         for line in out.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline) {
             if line.hasPrefix("\u{01}") {
                 commit = String(line.dropFirst())
                 path = ""
+                previous = nil
             } else if line.hasPrefix("+++ ") {
                 path = line.hasPrefix("+++ b/") ? String(line.dropFirst(6)) : ""
+            } else if line.hasPrefix("@@") {
+                previous = nil
             } else if line.hasPrefix("+") {
-                lines.append((commit, path, String(line.dropFirst())))
+                lines.append((commit, path, String(line.dropFirst()), previous))
+                previous = String(line.dropFirst())
+            } else if line.hasPrefix(" ") {
+                previous = String(line.dropFirst())
             }
         }
         return lines
@@ -185,6 +192,8 @@ public struct GitRepository: Sendable {
         public let line: Int
         /// The text, without its `+`.
         public let text: String
+        /// The line before it in the new file (an added line or the one line of context git shows), or `nil` at the top.
+        public let previous: String?
     }
 
     /// Everything the next commit would add: the lines of the staged diff (zero context) and the paths it adds or
@@ -196,11 +205,12 @@ public struct GitRepository: Sendable {
         let base = hasCommits ? "HEAD" : "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
         let common = ["--cached", "--no-color", "--no-ext-diff", "--no-renames", "--diff-filter=ACMR"]
         guard let names = git(["diff-index", "--name-only", "-z", "--cached", "--no-renames", "--diff-filter=ACMR", base]),
-              let diff = git(["-c", "core.quotePath=false", "diff", "-U0"] + common + [base])
+              let diff = git(["-c", "core.quotePath=false", "diff", "-U1"] + common + [base])
         else { return nil }
         var lines: [StagedLine] = []
         var path = ""
         var next = 0
+        var previous: String?
         for raw in diff.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline) {
             if raw.hasPrefix("+++ ") {
                 if raw.hasPrefix("+++ b/") { path = String(raw.dropFirst(6)) }
@@ -208,8 +218,13 @@ public struct GitRepository: Sendable {
                 else { path = "" }
             } else if raw.hasPrefix("@@") {
                 next = Self.newStart(ofHunk: raw)
+                previous = nil
             } else if raw.hasPrefix("+"), !path.isEmpty {
-                lines.append(StagedLine(path: path, line: next, text: String(raw.dropFirst())))
+                lines.append(StagedLine(path: path, line: next, text: String(raw.dropFirst()), previous: previous))
+                previous = String(raw.dropFirst())
+                next += 1
+            } else if raw.hasPrefix(" ") {
+                previous = String(raw.dropFirst())
                 next += 1
             }
         }

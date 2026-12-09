@@ -283,6 +283,25 @@ public struct LineMatcher: Sendable {
         self.terms = terms
     }
 
+    /// What a line falls in once a justification on the line above is taken into account.
+    public struct Classified: Sendable, Equatable {
+        /// The classes the line falls in, without a justified `private-address`.
+        public let hits: [Hit]
+        /// The reason, when a `private-address` hit was justified and left out of `hits`.
+        public let justified: String?
+    }
+
+    /// The classes a line falls in, where a `// Justification: <reason>` on the line above excuses a private address.
+    ///
+    /// The justification is for `private-address` and nothing else: every other hit on the line is kept.
+    public func classify(_ line: String, path: String, previous: String?) -> Classified {
+        var hits = classify(line)
+        guard hits.contains(where: { $0.disclosureClass == .privateAddress }),
+              let reason = StructuralRules.justification(above: previous, path: path) else { return Classified(hits: hits, justified: nil) }
+        hits.removeAll { $0.disclosureClass == .privateAddress }
+        return Classified(hits: hits, justified: reason)
+    }
+
     /// The classes a line falls in.
     public func classify(_ line: String) -> [Hit] {
         var hits: [Hit] = []

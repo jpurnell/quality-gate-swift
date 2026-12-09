@@ -78,7 +78,11 @@ public enum HookScan {
         var files = Set<String>()
         for added in changes.lines where !companion.contains(added.path) && !allowed.contains(added.path) {
             files.insert(added.path)
-            for hit in matcher.classify(added.text) {
+            let classified = matcher.classify(added.text, path: added.path, previous: added.previous)
+            if let reason = classified.justified {
+                result.justified.append(TreeScanner.JustifiedAddress(path: added.path, line: added.line, reason: reason))
+            }
+            for hit in classified.hits {
                 result.findings.append(DisclosureFinding(
                     hit.disclosureClass, path: added.path, line: added.line, termOrdinal: hit.termOrdinal,
                     derivedSource: hit.derivedSource))

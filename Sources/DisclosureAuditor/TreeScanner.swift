@@ -8,10 +8,22 @@ public enum TreeScanner {
     public struct Result: Sendable {
         /// The findings.
         public var findings: [DisclosureFinding] = []
+        /// Private addresses excused by a `// Justification:` comment on the line above. Reported, never dropped.
+        public var justified: [JustifiedAddress] = []
         /// Tracked files whose contents were read.
         public var filesScanned = 0
         /// Tracked files not read: binary, over the size ceiling, or gone from the working tree.
         public var filesSkipped = 0
+    }
+
+    /// A private address a justification comment excused: a place and the reason, never the address.
+    public struct JustifiedAddress: Sendable, Equatable {
+        /// The tracked file.
+        public let path: String
+        /// The line of the address.
+        public let line: Int
+        /// The reason the comment gave.
+        public let reason: String
     }
 
     /// The largest file read. A tracked text file past this is data, not prose.
@@ -39,9 +51,15 @@ public enum TreeScanner {
             result.filesScanned += 1
             let text = String(decoding: data, as: UTF8.self)
             var lineNumber = 0
+            var previous: String?
             for line in text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline) {
                 lineNumber += 1
-                for hit in matcher.classify(String(line)) {
+                let classified = matcher.classify(String(line), path: path, previous: previous)
+                previous = String(line)
+                if let reason = classified.justified {
+                    result.justified.append(JustifiedAddress(path: path, line: lineNumber, reason: reason))
+                }
+                for hit in classified.hits {
                     result.findings.append(DisclosureFinding(
                         hit.disclosureClass, path: path, line: lineNumber, termOrdinal: hit.termOrdinal,
                         derivedSource: hit.derivedSource))

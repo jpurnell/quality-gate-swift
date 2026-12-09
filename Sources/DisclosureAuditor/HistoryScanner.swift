@@ -13,6 +13,10 @@ public enum HistoryScanner {
         public var commitsScanned = 0
         /// For each class, the commits carrying it, oldest first.
         public var commitsByClass: [DisclosureClass: [String]] = [:]
+        /// Private-address lines added in some commit under a `// Justification:` comment, counted once per commit that
+        /// added them. They are not in `commitsByClass`.
+        public var justifiedAddresses = 0
+
         /// Whether any git question failed, so a clean answer cannot be trusted.
         public var incomplete: [String] = []
 
@@ -84,18 +88,22 @@ public enum HistoryScanner {
 
         let ordered = sorted(candidates)
         let batches = stride(from: 0, to: ordered.count, by: batchSize).map { Array(ordered[$0..<min($0 + batchSize, ordered.count)]) }
-        let refined = Parallel.map(batches) { batch -> [(DisclosureClass, String)]? in
+        let refined = Parallel.map(batches) { batch -> (hits: [(DisclosureClass, String)], justified: Int)? in
             guard let added = repository.addedLines(in: batch) else { return nil }
             var hits: [(DisclosureClass, String)] = []
+            var justified = 0
             for entry in added where !skip(entry.path) {
-                for hit in matcher.classify(entry.line) { hits.append((hit.disclosureClass, entry.commit)) }
+                let classified = matcher.classify(entry.line, path: entry.path, previous: entry.previous)
+                if classified.justified != nil { justified += 1 }
+                for hit in classified.hits { hits.append((hit.disclosureClass, entry.commit)) }
             }
-            return hits
+            return (hits, justified)
         }
         var byClass: [DisclosureClass: Set<String>] = [:]
         for batch in refined {
             guard let batch else { result.incomplete.append("candidate refinement"); continue }
-            for (klass, commit) in batch { byClass[klass, default: []].insert(commit) }
+            result.justifiedAddresses += batch.justified
+            for (klass, commit) in batch.hits { byClass[klass, default: []].insert(commit) }
         }
         for (klass, hashes) in byClass { result.commitsByClass[klass] = sorted(hashes) }
 

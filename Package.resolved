@@ -1,5 +1,5 @@
 {
-  "originHash" : "ba8c471314702afa7885dc816d021c3844fdb84372de9955ed167a61c310738c",
+  "originHash" : "b9ffcedbb7b4ed118ee184ea2f614a08c2b852b441d2761c22d8d11187641405",
   "pins" : [
     {
       "identity" : "businessmath",
@@ -15,7 +15,7 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/jpurnell/DesignTokens.git",
       "state" : {
-        "revision" : "f3e52d9221887d085303965eb003f244cf45ee74",
+        "revision" : "93c9011e22dccc329f2f5ce079a4be97afb7a13a",
         "version" : "0.23.0"
       }
     },
@@ -78,7 +78,7 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/jpurnell/swift-cli-kit.git",
       "state" : {
-        "revision" : "f3354b519f59dd1716410a57df04b55a607ad309",
+        "revision" : "ab23a48f54509fda4ed3114bfc6be84b565efe4c",
         "version" : "3.0.0"
       }
     },

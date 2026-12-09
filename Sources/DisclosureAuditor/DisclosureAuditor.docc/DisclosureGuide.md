@@ -36,6 +36,29 @@ Four rules are structural: they look at a path or a line and nothing else.
   The owner's name on an attribution line (`// Created by …`, `// Copyright …`, a LICENSE's `Copyright …`) is authorship, not a
   finding; an address or a home path on that line, and the same name anywhere else, still are.
 
+### An address under test
+
+A test that proves a library refuses a private or link-local address must contain one. Write the reason on the line directly
+above it:
+
+```text
+// Justification: the refusal test hands the client the cloud metadata address to prove it is refused
+let target = metadataAddress
+```
+
+`disclosure.private-address` then excuses that one line. This is for addresses under test, not a general escape hatch:
+
+- The grammar is the other auditors': a whole-line `//` comment containing `Justification:` and a reason, held to the same bar
+  (at least eight words, not a stock phrase). A missing or empty reason is still a finding.
+- It covers the next line only, and only `private-address`: a name, host, home path, term, trailer or companion file on the
+  same line is still a finding. It works only in files where `//` is a comment (swift, c, cpp, m, java, kt, js, ts, go, rs, cs).
+- Excused lines are not dropped. Each is a `disclosure.justified` note with its place and reason (never the address), the
+  coverage note counts them, and `--flip-readiness` prints the counts. The pre-commit hook applies the same rule.
+- History is judged per commit on that commit's own diff: a commit that added the address with the justification above it
+  is justified; one that did not is a finding. A bare address in an older commit stays a finding after a later commit adds the
+  comment, because that published blob had none. Remedies: rewrite history with `disclosure scrub`, or accept the finding for a
+  repository that is not being flipped.
+
 `disclosure.term` needs a terms file. It lives outside the repository, because a list of the names being hidden, committed to
 the repository they are hidden from, is the index an attacker would look for first.
 

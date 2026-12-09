@@ -12,6 +12,8 @@ public enum FlipReadinessAnalyzer {
         public let treeFindings: [DisclosureFinding]
         /// The history scan, for the fleet's tiering.
         public let history: HistoryScanner.Result?
+        /// Private addresses in the tree that a `// Justification:` comment excused; reported, not counted as findings.
+        public let justifiedInTree: [TreeScanner.JustifiedAddress]
         /// Tree files read and not read.
         public let filesScanned: Int
         /// Commits no remote has seen, or `nil` when unknowable.
@@ -33,7 +35,7 @@ public enum FlipReadinessAnalyzer {
                 readiness: FlipReadiness(
                     verdict: .unknown, commitsScanned: 0, sourcesPresent: [], sourcesAbsent: ["repository": reason],
                     tree: ClassCounts(), history: ClassCounts(), firstIntroduced: [:]),
-                treeFindings: [], history: nil, filesScanned: 0, unpushed: nil, unassessable: reason)
+                treeFindings: [], history: nil, justifiedInTree: [], filesScanned: 0, unpushed: nil, unassessable: reason)
         }
         guard repository.isRepository else { return unassessed("not a git repository") }
         guard repository.hasCommits else { return unassessed("no commits") }
@@ -82,7 +84,7 @@ public enum FlipReadinessAnalyzer {
             verdict: verdict, commitsScanned: history.commitsScanned, sourcesPresent: present.sorted(),
             sourcesAbsent: absent, tree: treeCounts, history: history.counts, firstIntroduced: history.firstIntroduced)
         return Analysis(
-            readiness: readiness, treeFindings: tree.findings, history: history, filesScanned: tree.filesScanned,
+            readiness: readiness, treeFindings: tree.findings, history: history, justifiedInTree: tree.justified, filesScanned: tree.filesScanned,
             unpushed: repository.unpushedCommits(), unassessable: nil)
     }
 
@@ -109,6 +111,10 @@ public enum FlipReadinessAnalyzer {
             lines.append("  \(klass.rawValue.padding(toLength: 18, withPad: " ", startingAt: 0)) \(detail)")
         }
         if r.tree.isEmpty && r.history.isEmpty { lines.append("  no findings") }
+        let justifiedHistory = analysis.history?.justifiedAddresses ?? 0
+        if !analysis.justifiedInTree.isEmpty || justifiedHistory > 0 {
+            lines.append("  private-address    justified under test, not counted above: \(analysis.justifiedInTree.count) in tree, \(justifiedHistory) added line(s) in history (`// Justification:` on the line above)")
+        }
         for (source, why) in r.sourcesAbsent.sorted(by: { $0.key < $1.key }) {
             lines.append("  \(source.padding(toLength: 18, withPad: " ", startingAt: 0)) skipped: \(why)   ← coverage note, never silent")
         }

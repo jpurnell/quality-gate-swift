@@ -279,6 +279,12 @@ swift package plugin quality-gate
 | `hig-auditor` | HIGAuditor | Apple Human Interface Guidelines compliance for SwiftUI views |
 <!-- /generated:checker-table-safety-security -->
 
+**`disclosure` and addresses under test.** A test that proves a library *refuses* a private or link-local address has to
+contain one. Put `// Justification: <reason>` on the line directly above it and `disclosure.private-address` excuses that
+one line; the excused lines are listed as `disclosure.justified` notes and counted, never dropped. The reason is held to
+the bar the other auditors use (at least eight words, not a stock phrase). It excuses `private-address` only, in `//`-comment
+source files, and is for addresses under test, not a general escape hatch. See the DisclosureAuditor guide.
+
 ### Code Hygiene
 
 | ID | Module | Description |
