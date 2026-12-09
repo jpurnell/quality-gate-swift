@@ -1,5 +1,29 @@
 ## [Unreleased]
 
+### Fixed
+
+- **The documentation checkers skipped a toolchain shim on `PATH` and fell back to Xcode's compiler.** swiftly's
+  `~/.swiftly/bin/swiftc` has no `usr` of its own, so `Toolchain` passed over it and `xcrun -f swiftc` answered with
+  Xcode's 6.4.2 while the package had been built by swiftly's 6.4.3. Every `doc-code` and `doc-comment-code` compile in
+  TextPackage and comparison_package then stopped at `compiled module was created by a different version of the compiler`. A
+  `swiftc` on `PATH` whose own `usr` is not a toolchain is now asked where it forwards (`-print-target-info`,
+  `paths.runtimeResourcePath`), and that toolchain's `swiftc` is used. The first `PATH` entry that yields a real
+  toolchain still wins. `/usr/bin/swiftc` now resolves to Xcode's selected toolchain when `/usr/bin` comes first,
+  which is the toolchain `swift build` runs in that case.
+- **A compiler-version mismatch is reported as a tooling problem, not against the article.** It was an error on the
+  article, reported twice (as the barrier and against the `import` line), with a suggested fix to resolve an import
+  that was correct. `doc-code` and `doc-comment-code` now emit one `*.toolchain-mismatch` warning with no file per
+  distinct mismatch, naming the checker's compiler and quoting the compiler's message, which names the module's. A
+  mismatched article or fence no longer counts as checked, so a run that examined nothing reports `skipped`. Two rule
+  ids are added to `rule-registry.json`.
+- **`build`, `test` and `swift-version` ran `/usr/bin/swift` whatever `PATH` said.** On a Mac that is
+  `xcrun`'s shim, which ignores `PATH`, so with 6.4.3 first on `PATH` the gate still built and tested with Xcode's
+  6.4.2, and the documentation checkers, which resolve from `PATH`, read modules from another compiler. They now run
+  the first executable `swift` on `PATH` (`SwiftExecutable`), as the shell would, and fall back to `/usr/bin/swift`
+  when there is none. A shim such as swiftly's is run as it is, so it applies its own selection in the package's
+  directory. `doc-lint` keeps `/usr/bin/swift`: the swift.org 6.4.3 macOS toolchain's `docc` is x86_64-only, and
+  following `PATH` to it failed every run on an arm64 Mac without Rosetta.
+
 ## [3.15.1] - 2026-12-08
 
 ### Fixed

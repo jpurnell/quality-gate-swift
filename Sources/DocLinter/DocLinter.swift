@@ -181,6 +181,11 @@ public struct DocLinter: QualityChecker, Sendable {
         do {
             run = try launcher.run(ToolLauncher.Request(
                 checkerId: id,
+                // Deliberately not `SwiftExecutable.path()`, which `build` and `test` use.
+                // DocC is the toolchain's `docc`, and the swift.org 6.4.3 macOS toolchain
+                // ships it x86_64-only: on an arm64 Mac without Rosetta, following `PATH` to
+                // that toolchain fails every run with `Bad CPU type in executable` (measured
+                // 2026-12-08). Xcode's shim resolves Xcode's arm64 `docc`.
                 executable: "/usr/bin/swift",
                 arguments: arguments,
                 directory: projectRoot,

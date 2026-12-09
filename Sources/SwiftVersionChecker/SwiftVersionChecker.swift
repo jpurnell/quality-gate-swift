@@ -382,7 +382,7 @@ public struct SwiftVersionChecker: QualityChecker, FixableChecker, Sendable {
     /// Get the local Swift compiler version.
     private func getCompilerVersion() async throws -> String? {
         let (output, _) = try await runProcess(
-            executable: "/usr/bin/swift",
+            executable: SwiftExecutable.path(),
             arguments: ["--version"]
         )
         return Self.parseCompilerVersion(from: output)
@@ -444,7 +444,7 @@ public struct SwiftVersionChecker: QualityChecker, FixableChecker, Sendable {
     /// Run `swift build` in the package's directory and return the combined output and exit code.
     private func runSwiftBuild(in root: String, traits: [String]) async throws -> (output: String, exitCode: Int32) {
         return try await runProcess(
-            executable: "/usr/bin/swift",
+            executable: SwiftExecutable.path(),
             arguments: Self.verificationBuildArguments(traits: traits),
             currentDirectory: root
         )

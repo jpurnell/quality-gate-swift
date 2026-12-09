@@ -513,7 +513,7 @@ public struct BuildChecker: QualityChecker, Sendable {
         // SAFETY: runs swift build to check compilation
         let run = try launcher.run(ToolLauncher.Request(
             checkerId: id,
-            executable: "/usr/bin/swift",
+            executable: SwiftExecutable.path(),
             arguments: ["build"] + arguments,
             directory: root,
             environment: Self.childEnvironment(from: ProcessInfo.processInfo.environment),

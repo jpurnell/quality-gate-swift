@@ -344,10 +344,13 @@ public struct DocCommentCodeAuditor: QualityChecker, Sendable {
         // package spreads its twenty fences across fourteen modules. Grouping per module
         // would run them almost entirely serially — fourteen groups of one or two.
         let verdicts = await audit(work)
-        let checked = verdicts.count
+        // A fence stopped by a toolchain mismatch was not checked: counting it would let a
+        // run that examined nothing report `.passed` beside its warnings.
+        let checked = verdicts.filter { !ToolchainMismatch.matches($0.barrier) }.count
         for verdict in verdicts {
             diagnostics += Self.diagnostics(for: verdict, macros: macroEnvironment)
         }
+        diagnostics = ToolchainMismatch.collapse(diagnostics)
 
         let failed = diagnostics.contains { $0.severity == .error }
         Self.logger.info("doc-comment-code compiled \(checked, privacy: .public) doc-comment fences")
@@ -442,12 +445,27 @@ public struct DocCommentCodeAuditor: QualityChecker, Sendable {
     // MARK: - Reporting
 
     /// Turns one fence's verdict into diagnostics.
+    ///
+    /// A barrier that is a compiler-version mismatch is reported as the tooling fact it is
+    /// — see ``ToolchainMismatch`` — and its located copy is not reported against the file.
+    ///
+    /// - Parameters:
+    ///   - verdict: The fence's verdict.
+    ///   - macros: What is known about macro expansion on this machine.
+    ///   - compiler: Names the compiler, asked only when a toolchain mismatch is reported,
+    ///     because answering spawns it.
     static func diagnostics(
         for verdict: DocCommentFenceVerdict,
-        macros: MacroDiagnosis.Environment = .unknown
+        macros: MacroDiagnosis.Environment = .unknown,
+        compiler: () -> String = { Toolchain.compilerDescription() }
     ) -> [Diagnostic] {
         var diagnostics: [Diagnostic] = []
         let attribution = verdict.declarationName.map { " on '\($0)'" } ?? ""
+
+        if let barrier = verdict.barrier, ToolchainMismatch.matches(barrier) {
+            return [ToolchainMismatch.diagnostic(
+                barrier: barrier, checkerId: "doc-comment-code", compiler: compiler())]
+        }
 
         if let barrier = verdict.barrier {
             diagnostics.append(
