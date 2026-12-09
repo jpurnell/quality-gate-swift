@@ -742,7 +742,7 @@ public struct TestRunner: QualityChecker, Sendable {
         // SAFETY: runs swift test to execute the project's test suite
         let run = try launcher.run(ToolLauncher.Request(
             checkerId: id,
-            executable: "/usr/bin/swift",
+            executable: SwiftExecutable.path(),
             // Here rather than in `testArguments`, because the stress re-runs build their own
             // argument list and reach `swift test` only through this function. A stress run
             // without the suite's traits would rebuild the package without them and re-run

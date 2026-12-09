@@ -140,6 +140,148 @@ struct ToolchainTests {
 
         #expect(found == nil)
     }
+
+    // MARK: - Shims that forward to a toolchain
+
+    /// swiftly's `~/.swiftly/bin/swiftc` is a shim: executable, first on `PATH`, and with no
+    /// `usr` of its own. Skipping it fell through to `xcrun`, which answered with Xcode's
+    /// compiler while `swift build` had used swiftly's — so every documentation compile failed
+    /// with `compiled module was created by a different version of the compiler`, reported
+    /// against the article.
+    @Test("A shim on PATH resolves to the toolchain it forwards to")
+    func shimResolvesToItsToolchain() throws {
+        let shim = try Self.binDirectory(containingSwiftc: true)
+        let real = try Self.binDirectory(containingSwiftc: true)
+        defer {
+            try? FileManager.default.removeItem(at: shim)
+            try? FileManager.default.removeItem(at: real)
+        }
+        let shimSwiftc = shim.appendingPathComponent("swiftc").path
+
+        let found = Toolchain.swiftcOnPath(
+            path: shim.path,
+            isExecutable: { FileManager.default.isExecutableFile(atPath: $0) },
+            isToolchainRoot: { $0 == Self.usr(of: real) },
+            forwardedToolchain: { $0 == shimSwiftc ? Self.usr(of: real) : nil })
+
+        #expect(found == real.appendingPathComponent("swiftc").path)
+    }
+
+    /// The ordering rule survives: a shim earlier on `PATH` is what the shell runs, so the
+    /// toolchain it forwards to beats a real toolchain later on `PATH`.
+    @Test("A resolved shim keeps its place in PATH order")
+    func resolvedShimKeepsPathOrder() throws {
+        let shim = try Self.binDirectory(containingSwiftc: true)
+        let forwardedTo = try Self.binDirectory(containingSwiftc: true)
+        let later = try Self.binDirectory(containingSwiftc: true)
+        defer {
+            for dir in [shim, forwardedTo, later] { try? FileManager.default.removeItem(at: dir) }
+        }
+        let shimSwiftc = shim.appendingPathComponent("swiftc").path
+
+        let found = Toolchain.swiftcOnPath(
+            path: "\(shim.path):\(later.path)",
+            isExecutable: { FileManager.default.isExecutableFile(atPath: $0) },
+            isToolchainRoot: { $0 == Self.usr(of: forwardedTo) || $0 == Self.usr(of: later) },
+            forwardedToolchain: { $0 == shimSwiftc ? Self.usr(of: forwardedTo) : nil })
+
+        #expect(found == forwardedTo.appendingPathComponent("swiftc").path)
+    }
+
+    /// Asking a candidate costs a process spawn, so a candidate that already sits in a real
+    /// toolchain is taken as it is.
+    @Test("A real toolchain on PATH is not asked where it forwards")
+    func realToolchainIsNotAsked() throws {
+        let real = try Self.binDirectory(containingSwiftc: true)
+        defer { try? FileManager.default.removeItem(at: real) }
+        var asked: [String] = []
+
+        let found = Toolchain.swiftcOnPath(
+            path: real.path,
+            isExecutable: { FileManager.default.isExecutableFile(atPath: $0) },
+            isToolchainRoot: { $0 == Self.usr(of: real) },
+            forwardedToolchain: { asked.append($0); return nil })
+
+        #expect(found == real.appendingPathComponent("swiftc").path)
+        #expect(asked.isEmpty)
+    }
+
+    @Test("A shim forwarding to something that is not a toolchain is skipped")
+    func shimForwardingToNonToolchainIsSkipped() throws {
+        let shim = try Self.binDirectory(containingSwiftc: true)
+        let real = try Self.binDirectory(containingSwiftc: true)
+        defer {
+            try? FileManager.default.removeItem(at: shim)
+            try? FileManager.default.removeItem(at: real)
+        }
+
+        let found = Toolchain.swiftcOnPath(
+            path: "\(shim.path):\(real.path)",
+            isExecutable: { FileManager.default.isExecutableFile(atPath: $0) },
+            isToolchainRoot: { $0 == Self.usr(of: real) },
+            forwardedToolchain: { _ in "/not/a/toolchain/usr" })
+
+        #expect(found == real.appendingPathComponent("swiftc").path)
+    }
+
+    /// A toolchain directory that lacks an executable `swiftc` cannot be invoked, whatever
+    /// its layout says.
+    @Test("A shim forwarding to a toolchain with no executable swiftc is skipped")
+    func forwardedToolchainWithoutSwiftcIsSkipped() throws {
+        let shim = try Self.binDirectory(containingSwiftc: true)
+        let empty = try Self.binDirectory(containingSwiftc: false)
+        defer {
+            try? FileManager.default.removeItem(at: shim)
+            try? FileManager.default.removeItem(at: empty)
+        }
+
+        let found = Toolchain.swiftcOnPath(
+            path: shim.path,
+            isExecutable: { FileManager.default.isExecutableFile(atPath: $0) },
+            isToolchainRoot: { $0 == Self.usr(of: empty) },
+            forwardedToolchain: { _ in Self.usr(of: empty) })
+
+        #expect(found == nil)
+    }
+
+    @Test("A shim that cannot say where it forwards resolves to nil, so xcrun still answers")
+    func unresolvableShimIsNil() throws {
+        let shim = try Self.binDirectory(containingSwiftc: true)
+        defer { try? FileManager.default.removeItem(at: shim) }
+
+        let found = Toolchain.swiftcOnPath(
+            path: shim.path,
+            isExecutable: { FileManager.default.isExecutableFile(atPath: $0) },
+            isToolchainRoot: { _ in false },
+            forwardedToolchain: { _ in nil })
+
+        #expect(found == nil)
+    }
+
+    // MARK: - Reading `-print-target-info`
+
+    @Test("The toolchain's usr is two levels above the runtime resource path")
+    func usrFromTargetInfo() {
+        let json = """
+            {"compilerVersion": "Apple Swift version 6.4.3 (swift-6.4.3-RELEASE)",
+             "paths": {"runtimeResourcePath":
+               "/Users/me/Library/Developer/Toolchains/swift-6.4.3-RELEASE.xctoolchain/usr/lib/swift"}}
+            """
+        #expect(Toolchain.usr(fromTargetInfo: json)
+            == "/Users/me/Library/Developer/Toolchains/swift-6.4.3-RELEASE.xctoolchain/usr")
+    }
+
+    @Test("Target info that is not what was asked for resolves to nil", arguments: [
+        "not json",
+        "{}",
+        #"{"paths": {}}"#,
+        #"{"paths": {"runtimeResourcePath": 7}}"#,
+        // Not `<usr>/lib/swift`: walking up two levels would name the wrong directory.
+        #"{"paths": {"runtimeResourcePath": "/opt/elsewhere/resources"}}"#,
+    ])
+    func malformedTargetInfoIsNil(json: String) {
+        #expect(Toolchain.usr(fromTargetInfo: json) == nil)
+    }
 }
 
 /// Which executable the checker actually invokes to compile a block.

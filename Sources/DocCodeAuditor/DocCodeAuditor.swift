@@ -416,7 +416,9 @@ public struct DocCodeAuditor: QualityChecker, Sendable {
             guard let options = environment.options else { continue }
 
             let verdicts = await audit(catalogue.articles, options: options)
-            audited += verdicts.count
+            // An article stopped by a toolchain mismatch was not audited: counting it would
+            // let a run that examined nothing report `.passed` beside its warnings.
+            audited += verdicts.filter { !ToolchainMismatch.matches($0.barrier) }.count
             for verdict in verdicts {
                 totalExempt += verdict.fencesExempt
                 diagnostics += Self.diagnostics(for: verdict)
@@ -448,6 +450,7 @@ public struct DocCodeAuditor: QualityChecker, Sendable {
                     ruleId: "doc-code.exemptions"))
         }
 
+        diagnostics = ToolchainMismatch.collapse(diagnostics)
         let failed = diagnostics.contains { $0.severity == .error }
         Self.logger.info("doc-code audited \(audited, privacy: .public) articles")
 
@@ -504,7 +507,15 @@ public struct DocCodeAuditor: QualityChecker, Sendable {
     }
 
     /// The diagnostics for one tutorial: its coverage first and always, then each problem.
-    static func diagnostics(for verdict: TutorialVerdict) -> [Diagnostic] {
+    ///
+    /// - Parameters:
+    ///   - verdict: The tutorial's verdict.
+    ///   - compiler: Names the compiler, asked only when a toolchain mismatch is reported,
+    ///     because answering spawns it.
+    static func diagnostics(
+        for verdict: TutorialVerdict,
+        compiler: () -> String = { Toolchain.compilerDescription() }
+    ) -> [Diagnostic] {
         var diagnostics = [
             Diagnostic(
                 severity: .note,
@@ -512,6 +523,13 @@ public struct DocCodeAuditor: QualityChecker, Sendable {
                 filePath: verdict.tutorialPath,
                 ruleId: "doc-code.tutorial-coverage")
         ]
+        if let barrier = verdict.barrier, ToolchainMismatch.matches(barrier) {
+            // A tooling fact: the located copy of the barrier is not a problem with the step.
+            diagnostics.append(ToolchainMismatch.diagnostic(
+                barrier: barrier, checkerId: "doc-code", compiler: compiler()))
+            return diagnostics + Self.problemDiagnostics(
+                for: verdict, excluding: barrier)
+        }
         if let barrier = verdict.barrier {
             diagnostics.append(
                 Diagnostic(
@@ -521,7 +539,17 @@ public struct DocCodeAuditor: QualityChecker, Sendable {
                     ruleId: "doc-code.tutorial-barrier",
                     suggestedFix: "Resolve the import; a tutorial whose code cannot be loaded has not been checked."))
         }
-        for problem in verdict.problems {
+        return diagnostics + Self.problemDiagnostics(for: verdict, excluding: nil)
+    }
+
+    /// One error per problem in `verdict`, leaving out a build failure whose message is
+    /// `excluded` — the located copy of a barrier already reported as something else.
+    private static func problemDiagnostics(
+        for verdict: TutorialVerdict, excluding excluded: String?
+    ) -> [Diagnostic] {
+        var diagnostics: [Diagnostic] = []
+        for problem in verdict.problems
+        where !(problem.kind == .doesNotBuild && problem.message == excluded) {
             let rule: String
             let message: String
             switch problem.kind {
@@ -579,7 +607,19 @@ public struct DocCodeAuditor: QualityChecker, Sendable {
     /// block defining `q1` — accounted for 52 of them. The raw count ranked it as the third
     /// worst article in the catalogue when it was about an hour's work, and the headline is
     /// what people plan from.
-    static func diagnostics(for verdict: ArticleVerdict) -> [Diagnostic] {
+    ///
+    /// A barrier that is a compiler-version mismatch is reported as the tooling fact it is
+    /// — see ``ToolchainMismatch`` — and its located copy is not reported against the
+    /// `import` line.
+    ///
+    /// - Parameters:
+    ///   - verdict: The article's verdict.
+    ///   - compiler: Names the compiler, asked only when a toolchain mismatch is reported,
+    ///     because answering spawns it.
+    static func diagnostics(
+        for verdict: ArticleVerdict,
+        compiler: () -> String = { Toolchain.compilerDescription() }
+    ) -> [Diagnostic] {
         var diagnostics: [Diagnostic] = []
         let path = verdict.articlePath
 
@@ -592,6 +632,12 @@ public struct DocCodeAuditor: QualityChecker, Sendable {
                 message: verdict.coverage.summary,
                 filePath: path,
                 ruleId: "doc-code.coverage"))
+
+        if let barrier = verdict.barrier, ToolchainMismatch.matches(barrier) {
+            diagnostics.append(ToolchainMismatch.diagnostic(
+                barrier: barrier, checkerId: "doc-code", compiler: compiler()))
+            return diagnostics + compileDiagnostics(for: verdict, excluding: barrier)
+        }
 
         if let barrier = verdict.barrier {
             diagnostics.append(
@@ -636,12 +682,19 @@ public struct DocCodeAuditor: QualityChecker, Sendable {
     }
 
     /// Compile errors, with `cannot find X in scope` clustered by symbol.
-    static func compileDiagnostics(for verdict: ArticleVerdict) -> [Diagnostic] {
+    ///
+    /// - Parameters:
+    ///   - verdict: The article's verdict.
+    ///   - excluded: A message to leave out — the located copy of a barrier already
+    ///     reported as something other than a compile error — or `nil`.
+    static func compileDiagnostics(
+        for verdict: ArticleVerdict, excluding excluded: String? = nil
+    ) -> [Diagnostic] {
         let path = verdict.articlePath
         var undefined: [String: [Int]] = [:]
         var others: [ArticleVerdict.CompileError] = []
 
-        for error in verdict.compileErrors {
+        for error in verdict.compileErrors where error.message != excluded {
             if let symbol = Self.undefinedSymbol(in: error.message) {
                 undefined[symbol, default: []].append(error.articleLine)
             } else {

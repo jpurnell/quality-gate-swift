@@ -72,7 +72,8 @@ public enum Toolchain {
                 path: ProcessInfo.processInfo.environment["PATH"],
                 // SAFETY: CLI tool probes PATH for the compiler the build itself resolves
                 isExecutable: { FileManager.default.isExecutableFile(atPath: $0) },
-                isToolchainRoot: { hasToolchainLayout(usr: $0) })
+                isToolchainRoot: { hasToolchainLayout(usr: $0) },
+                forwardedToolchain: { forwardedToolchain(of: $0) })
         },
         xcrunFindsSwiftc: { run(["-f", "swiftc"]) },
         // SAFETY: CLI tool probes for Darwin's own developer-tools shim
@@ -202,41 +203,149 @@ public enum Toolchain {
     /// `xcrun` remains the fallback: a `PATH` without `swiftc` is the normal shape on a machine
     /// where only Xcode provides one.
     ///
-    /// Being executable is not enough: `/usr/bin/swiftc` is a shim present on every Mac and
-    /// first on `PATH`, and the directory two levels above it is `/usr`, which holds neither
-    /// the testing plugins nor `ManifestAPI`. Accepting it would drop `-plugin-path` and
-    /// `-I <ManifestAPI>` from every compile, so a documented `@Test` block would fail on
-    /// `no such module 'Testing'` — the same class of tooling-as-defect this function exists
-    /// to remove. Candidates are therefore scanned until one is a real toolchain root, and a
-    /// `PATH` offering only shims resolves to `nil` so `xcrun` still answers.
+    /// Being executable is not enough to be used as it is. A *shim* — an executable whose own
+    /// `usr` is not a toolchain — forwards to a compiler somewhere else, and the flags this
+    /// type derives (`-plugin-path`, `-I <ManifestAPI>`) have to come from *that* compiler's
+    /// `usr`, not the shim's. Two shims are common:
+    ///
+    /// - swiftly installs `~/.swiftly/bin/swiftc` and puts it first on `PATH`; `~/.swiftly/usr`
+    ///   does not exist. Skipping it fell through to `xcrun`, which answered with Xcode's
+    ///   compiler while `swift build` had used swiftly's — so every documentation compile
+    ///   stopped at `compiled module was created by a different version of the compiler`,
+    ///   reported against the article.
+    /// - `/usr/bin/swiftc` is Xcode's `xcrun` shim, present on every Mac.
+    ///
+    /// A shim is therefore asked where it forwards (`forwardedToolchain`), and the `swiftc` in
+    /// the toolchain it names is used when that `usr` has the toolchain layout. A shim that
+    /// cannot say, or that names something that is not a toolchain, is skipped as before, and
+    /// a `PATH` offering nothing usable resolves to `nil` so `xcrun` still answers.
+    ///
+    /// Resolving `/usr/bin/swiftc` yields Xcode's selected toolchain (honouring `TOOLCHAINS`
+    /// and `DEVELOPER_DIR`, as `xcrun` does). That is deliberately what it now resolves to
+    /// when `/usr/bin` comes before any other toolchain on `PATH`, because it is also what
+    /// `swift build` runs in that case: `/usr/bin/swift` is the same kind of shim and
+    /// forwards to the same toolchain. Skipping it in favour of a toolchain later on `PATH`
+    /// — the earlier behaviour — chose a compiler the build had not used.
+    ///
+    /// The ordering rule is unchanged: the first entry on `PATH` that yields a real
+    /// toolchain wins, shim or not.
     ///
     /// - Parameters:
     ///   - path: A colon-separated `PATH`, or `nil` when the variable is unset.
     ///   - isExecutable: Answers whether a candidate path is an executable file.
     ///   - isToolchainRoot: Answers whether a candidate's `usr` directory is a toolchain,
     ///     holding the plugin or manifest directories this checker came for.
-    /// - Returns: The first `swiftc` on `path` that is both executable and a real toolchain,
-    ///   or `nil` when there is none.
+    ///   - forwardedToolchain: Answers, for an executable `swiftc` whose own `usr` is not a
+    ///     toolchain, the `usr` of the toolchain it forwards to, or `nil`. Asked only of
+    ///     shims, because answering costs a process spawn.
+    /// - Returns: The first `swiftc` on `path` that is, or forwards to, a real toolchain's
+    ///   executable `swiftc`, or `nil` when there is none.
     static func swiftcOnPath(
         path: String?,
         isExecutable: (String) -> Bool,
-        isToolchainRoot: (String) -> Bool
+        isToolchainRoot: (String) -> Bool,
+        forwardedToolchain: (String) -> String? = { _ in nil }
     ) -> String? {
-        guard let path else { return nil }
+        for candidate in SwiftExecutable.candidates(named: "swiftc", onPath: path) {
+            guard isExecutable(candidate) else { continue }
 
-        // Empty entries are dropped rather than probed: a bare `:` in PATH means the current
-        // directory to a shell, and resolving it here would offer `/swiftc` to `isExecutable`.
-        for entry in path.split(separator: ":", omittingEmptySubsequences: true) {
-            let candidate = URL(fileURLWithPath: String(entry))
-                .appendingPathComponent("swiftc")
-            guard isExecutable(candidate.path) else { continue }
-
-            let usr = candidate
+            let usr = URL(fileURLWithPath: candidate)
                 .deletingLastPathComponent()          // …/usr/bin
                 .deletingLastPathComponent()          // …/usr
-            if isToolchainRoot(usr.path) { return candidate.path }
+            if isToolchainRoot(usr.path) { return candidate }
+
+            guard let forwarded = forwardedToolchain(candidate),
+                  isToolchainRoot(forwarded) else { continue }
+            let real = URL(fileURLWithPath: forwarded)
+                .appendingPathComponent("bin")
+                .appendingPathComponent("swiftc").path
+            if isExecutable(real) { return real }
         }
         return nil
+    }
+
+    /// The `usr` of the toolchain a `swiftc` — usually a shim — actually runs, asked of the
+    /// compiler itself through `-print-target-info`.
+    ///
+    /// Asking the shim rather than reading its configuration keeps this independent of how any
+    /// particular shim chooses: swiftly's pins, `.swift-version` files and `xcrun`'s
+    /// `TOOLCHAINS` are all applied by the program that knows them.
+    ///
+    /// - Parameter swiftc: An executable `swiftc`, shim or real.
+    /// - Returns: The forwarded toolchain's `usr`, or `nil` when the probe fails or answers
+    ///   with something unrecognisable.
+    static func forwardedToolchain(of swiftc: String) -> String? {
+        do {
+            // SAFETY: subprocess asking a PATH-resolved compiler a fixed read-only query, under
+            // a timeout because a shim may block resolving or downloading a toolchain
+            let result = try ProcessRunner.run(
+                swiftc, arguments: ["-print-target-info"], timeout: 60)
+            guard result.exitCode == 0 else { return nil }
+            return usr(fromTargetInfo: result.stdout)
+        } catch {
+            logger.warning("Could not ask \(swiftc, privacy: .public) for its toolchain: \(error.localizedDescription, privacy: .public)")
+            return nil
+        }
+    }
+
+    /// The toolchain `usr` named by `swiftc -print-target-info` output.
+    ///
+    /// Read from `paths.runtimeResourcePath`, which is `<usr>/lib/swift` for every toolchain
+    /// layout this type supports. A path that does not end that way is rejected rather than
+    /// walked up blindly: two levels above an unexpected layout is a real directory and the
+    /// wrong answer.
+    ///
+    /// - Parameter json: The probe's standard output.
+    /// - Returns: The `usr` directory, or `nil` when the output is not the expected shape.
+    static func usr(fromTargetInfo json: String) -> String? {
+        let parsed: Any
+        do {
+            parsed = try JSONSerialization.jsonObject(with: Data(json.utf8))
+        } catch {
+            logger.warning("A compiler's -print-target-info output was not JSON: \(error.localizedDescription, privacy: .public)")
+            return nil
+        }
+        guard let object = parsed as? [String: Any],
+              let paths = object["paths"] as? [String: Any],
+              let resource = paths["runtimeResourcePath"] as? String else { return nil }
+
+        let url = URL(fileURLWithPath: resource).standardizedFileURL
+        guard url.lastPathComponent == "swift",
+              url.deletingLastPathComponent().lastPathComponent == "lib" else { return nil }
+        return url
+            .deletingLastPathComponent()              // …/usr/lib
+            .deletingLastPathComponent()              // …/usr
+            .path
+    }
+
+    /// The resolved compiler, with its version, for a reader who has to act on a mismatch.
+    ///
+    /// Computed lazily and once: naming the version spawns the compiler, which only a
+    /// mismatch report needs.
+    private static let cachedCompilerDescription: String = describe(cachedCompiler)
+
+    /// The compiler this checker typechecks with, as a reader would want it named: its path
+    /// and the first line of its `--version`.
+    public static func compilerDescription() -> String { cachedCompilerDescription }
+
+    /// Names `compiler` by path and version.
+    private static func describe(_ compiler: Compiler?) -> String {
+        guard let compiler else { return "no Swift compiler" }
+        let name = ([compiler.executable] + compiler.prefixArguments).joined(separator: " ")
+        do {
+            // SAFETY: subprocess asking the already-resolved compiler for its version
+            let result = try ProcessRunner.run(
+                compiler.executable, arguments: compiler.arguments(["--version"]),
+                mergeStderr: true, timeout: 60)
+            let version = result.stdout.lines
+                .first { $0.contains("Swift version") }
+                .map { $0.trimmingCharacters(in: .whitespaces) }
+            guard let version else { return name }
+            return "\(name) (\(version))"
+        } catch {
+            logger.warning("Could not ask \(name, privacy: .public) for its version: \(error.localizedDescription, privacy: .public)")
+            return name
+        }
     }
 
     /// Whether `usr` holds either directory this checker derives from a toolchain.
