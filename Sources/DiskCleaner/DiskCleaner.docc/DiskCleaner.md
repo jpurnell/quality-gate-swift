@@ -1,56 +1,41 @@
 # ``DiskCleaner``
 
-Identifies and removes build artifacts and compresses git history to reclaim disk space.
+Reclaims disk space from build output and landed branches without taking anything that is still wanted.
 
 ## Overview
 
-DiskCleaner scans the current working directory for build artifacts and derived data that accumulate during development. It removes these artifacts and optionally runs `git gc` to compress repository history, freeing disk space without affecting source files.
+Three commands, all outside the gate: `quality-gate clean` for this project, `clean sweep` for idle build output
+across many, and `clean landed` for worktrees and branches whose work is on the default branch. None of this is a
+`QualityChecker`: checkers observe and report, and this deletes the very `.build` that index-backed checkers read.
 
-### What It Detects
-
-- **`.build/`** - Swift Package Manager build artifacts in the project root
-- **`.docc-build/`** - DocC documentation build output, found recursively throughout the project tree
-- **`.git/` bloat** - Compressible git object history eligible for garbage collection
-
-### Safety Model
-
-DiskCleaner operates directly on known build artifact directories. It **only** targets generated output that can be fully reconstructed by rebuilding:
-
-- `.build/` and `.docc-build/` directories are always safe to remove; SPM and DocC regenerate them on the next build
-- Git garbage collection (`git gc --aggressive --prune=now`) compresses history but never discards reachable commits
-- Source files, configuration, and version-controlled content are never touched
-- The checker always returns a **passed** status; cleanup failures are reported as warnings rather than gate failures
-
-### Configuration
-
-DiskCleaner has no module-specific configuration options. It runs against the current working directory and is controlled through the standard `.quality-gate.yml` checker selection:
-
-```yaml
-enabled_checkers:
-  - disk-clean
-```
-
-### Out of Scope
-
-DiskCleaner does not manage:
-
-- **Xcode DerivedData** (`~/Library/Developer/Xcode/DerivedData/`) - outside the project directory
-- **CocoaPods or Carthage caches** - not part of the SPM workflow
-- **User-created files or directories** - only well-known build output paths are targeted
-- **Remote repository operations** - no `git push`, `git fetch`, or network activity
+See <doc:ReclaimingDiskSpaceGuide> for the commands and the rules each one follows.
 
 ## Topics
 
-### Essentials
+### Guides
 
-- ``DiskCleaner/init()``
-- ``DiskCleaner/clean(dryRun:runGitGC:)``
+- <doc:ReclaimingDiskSpaceGuide>
+
+### This project
+
+- ``DiskCleaner/DiskCleaner``
 - ``CleanupSummary``
 
-<!-- This section used to curate check(configuration:), id and name — the
-     QualityChecker requirements. DiskCleaner deliberately does not conform:
-     checkers observe and report, and this mutates the tree, deleting the same
-     .build/ directory that nine index-backed auditors read. It wore the
-     protocol once and produced a fabricated 61-error run by wiping the tree its
-     peers depended on. The links resolved to nothing, so the contradiction
-     between the catalogue and that decision was never visible. -->
+### Across projects
+
+- ``BuildSweep``
+- ``LandedWork``
+- ``PullRequestSource``
+- ``GitHubPullRequests``
+
+### Plans and safety
+
+- ``CleanupItem``
+- ``Decision``
+- ``RemovalReason``
+- ``KeepReason``
+- ``Remover``
+- ``UsageProbe``
+- ``SystemUsageProbe``
+- ``UsageSnapshot``
+- ``CleanupFlags``

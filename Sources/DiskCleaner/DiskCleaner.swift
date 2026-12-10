@@ -78,39 +78,73 @@ public struct DiskCleaner: Sendable {
     ///     is precisely what a preview must not do.
     /// - Returns: A summary of what was, or would be, reclaimed.
     public func clean(dryRun: Bool = false, runGitGC gcRequested: Bool = false) -> CleanupSummary {
-        let fileManager = FileManager.default
-        let currentDir = fileManager.currentDirectoryPath
+        clean(at: FileManager.default.currentDirectoryPath, dryRun: dryRun, runGitGC: gcRequested)
+    }
 
+    /// Removes build artifacts of the project at `root`.
+    ///
+    /// Files git tracks and the project's `clean.preserve` paths are left. A configuration
+    /// that cannot be read removes nothing: it may be the thing that protects something.
+    ///
+    /// - Parameters:
+    ///   - root: The project directory.
+    ///   - dryRun: When `true`, reports what would be removed and deletes nothing.
+    ///   - gcRequested: When `true`, also compacts git history, unless previewing.
+    /// - Returns: A summary of what was, or would be, reclaimed.
+    public func clean(at root: String, dryRun: Bool = false, runGitGC gcRequested: Bool = false) -> CleanupSummary {
+        let fileManager = FileManager.default
         var messages: [String] = []
         var warnings: [String] = []
         var totalBytesFreed: Int64 = 0
 
-        // Clean .build directory
-        let buildPath = (currentDir as NSString).appendingPathComponent(".build")
-        if let freed = cleanDirectory(at: buildPath, dryRun: dryRun) {
-            totalBytesFreed += freed
-            messages.append("\(dryRun ? "Would remove" : "Removed") .build/ (\(formatBytes(freed)))")
+        let preserve: [String]
+        do {
+            preserve = try Configuration.load(from: (root as NSString).appendingPathComponent(".quality-gate.yml")).clean.preserve
+        } catch {
+            Self.logger.warning("Unreadable configuration: \(error.localizedDescription, privacy: .public)")
+            return CleanupSummary(
+                totalBytesFreed: 0, messages: ["Nothing was removed"],
+                warnings: ["Could not read .quality-gate.yml: \(error.localizedDescription)"], wasDryRun: dryRun)
         }
 
-        // Find and clean .docc-build directories recursively
-        let doccBuildPaths = findDirectories(named: ".docc-build", in: currentDir)
-        for doccPath in doccBuildPaths {
-            if let freed = cleanDirectory(at: doccPath, dryRun: dryRun) {
-                totalBytesFreed += freed
-                let relativePath = doccPath.replacingOccurrences(of: currentDir + "/", with: "")
-                messages.append("\(dryRun ? "Would remove" : "Removed") \(relativePath) (\(formatBytes(freed)))")
+        let buildPath = (root as NSString).appendingPathComponent(".build")
+        let targets = [buildPath] + findDirectories(named: ".docc-build", in: root)
+        for target in targets where fileManager.fileExists(atPath: target) { // SAFETY: path derived from the project root
+            let name = target.replacingOccurrences(of: root + "/", with: "")
+            let before = directorySize(at: target)
+            let freed: Int64
+            if dryRun {
+                if Remover().holdsTrackedFiles(target) {
+                    messages.append("Would keep \(name)/: git tracks files in it")
+                    continue
+                }
+                let spared = preserve.map { (root as NSString).appendingPathComponent($0) }
+                    .filter { $0 == target || $0.hasPrefix(target + "/") }
+                freed = spared.reduce(before) { $0 - directorySize(at: $1) }
+            } else {
+                switch Remover().remove(target, project: root, preserve: preserve) {
+                case .removed:
+                    freed = before - directorySize(at: target)
+                case .kept(let reason):
+                    messages.append("Kept \(name)/ (\(reason.rawValue))")
+                    continue
+                case .failed(let why):
+                    warnings.append("Could not remove \(name)/: \(why)")
+                    freed = before - directorySize(at: target)
+                }
             }
+            totalBytesFreed += freed
+            messages.append("\(dryRun ? "Would remove" : "Removed") \(name)/ (\(formatBytes(freed)))")
         }
 
         // Run git gc only when asked, and never while previewing.
-        let gitPath = (currentDir as NSString).appendingPathComponent(".git")
-        if gcRequested, !dryRun, fileManager.fileExists(atPath: gitPath) { // SAFETY: checks .git in CLI working directory
+        let gitPath = (root as NSString).appendingPathComponent(".git")
+        if gcRequested, !dryRun, fileManager.fileExists(atPath: gitPath) { // SAFETY: checks .git in the project directory
             let gitSizeBefore = directorySize(at: gitPath)
 
-            let gcResult = runGitGC()
+            let gcResult = runGitGC(in: root)
             if gcResult.success {
-                let gitSizeAfter = directorySize(at: gitPath)
-                let freed = gitSizeBefore - gitSizeAfter
+                let freed = gitSizeBefore - directorySize(at: gitPath)
                 if freed > 0 {
                     totalBytesFreed += freed
                     messages.append("Git gc freed \(formatBytes(freed))")
@@ -136,39 +170,6 @@ public struct DiskCleaner: Sendable {
     }
 
     // MARK: - Private Implementation
-
-    /// Measures `path`, and removes it unless this is a dry run.
-    ///
-    /// - Returns: The bytes reclaimed (or reclaimable), or `nil` when nothing is there.
-    private func cleanDirectory(at path: String, dryRun: Bool) -> Int64? {
-        let fileManager = FileManager.default
-        guard fileManager.fileExists(atPath: path) else { return nil } // SAFETY: path derived from CLI working directory
-
-        let size = directorySize(at: path)
-        guard !dryRun else { return size }
-
-        // Try removing contents first (works better with file-sync tools watching the tree)
-        do {
-            let contents = try fileManager.contentsOfDirectory(atPath: path) // SAFETY: enumerates build artifacts in project directory
-            for item in contents {
-                let itemPath = (path as NSString).appendingPathComponent(item)
-                do {
-                    try fileManager.removeItem(atPath: itemPath) // SAFETY: removes build artifacts under project .build/
-                } catch {
-                    Self.logger.warning("Failed to remove build artifact: \(itemPath, privacy: .public): \(error.localizedDescription, privacy: .public)")
-                }
-            }
-        } catch {
-            Self.logger.warning("Failed to list build directory contents: \(path, privacy: .public): \(error.localizedDescription, privacy: .public)")
-        }
-        // Then try removing the directory itself
-        do {
-            try fileManager.removeItem(atPath: path) // SAFETY: removes build artifact directory in project
-        } catch {
-            Self.logger.warning("Failed to remove build directory: \(path, privacy: .public): \(error.localizedDescription, privacy: .public)")
-        }
-        return size
-    }
 
     private func findDirectories(named name: String, in path: String) -> [String] {
         var results: [String] = []
@@ -201,13 +202,10 @@ public struct DiskCleaner: Sendable {
         return size
     }
 
-    private func runGitGC() -> (success: Bool, error: String?) {
+    private func runGitGC(in root: String) -> (success: Bool, error: String?) {
         // SAFETY: runs git gc to reclaim disk space
         do {
-            let result = try ProcessRunner.run(
-                "/usr/bin/git",
-                arguments: ["gc", "--aggressive", "--prune=now"]
-            )
+            let result = try Git().run(["gc", "--aggressive", "--prune=now"], in: root, timeout: 600)
 
             if result.exitCode == 0 {
                 return (true, nil)

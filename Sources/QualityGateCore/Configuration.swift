@@ -2251,6 +2251,9 @@ public struct Configuration: Sendable, Codable, Equatable {
     /// What a release requires of its soak — see ``SoakConfig``. Requires nothing unless a package opts in.
     public var soak: SoakConfig
 
+    /// What `quality-gate clean` must leave behind in this project.
+    public var clean: CleanConfig
+
     /// How the `disclosure` checker behaves — see ``DisclosureConfig``. `off` unless a repository opts in.
     public var disclosure: DisclosureConfig
 
@@ -2371,6 +2374,7 @@ public struct Configuration: Sendable, Codable, Equatable {
         xcodeBuild: XcodeBuildCheckerConfig = .default,
         budgets: CheckerBudgetsConfig = .default,
         soak: SoakConfig = .default,
+        clean: CleanConfig = .default,
         disclosure: DisclosureConfig = .default,
         consistency: ConsistencyCheckerConfig = .default,
         ijs: IJSConfig = .default,
@@ -2433,6 +2437,7 @@ public struct Configuration: Sendable, Codable, Equatable {
         self.xcodeBuild = xcodeBuild
         self.budgets = budgets
         self.soak = soak
+        self.clean = clean
         self.disclosure = disclosure
         self.consistency = consistency
         self.ijs = ijs
@@ -2622,6 +2627,7 @@ extension Configuration {
         case xcodeBuild
         case budgets
         case soak
+        case clean
         case disclosure
         case consistency
         case ijs
@@ -2725,6 +2731,7 @@ extension Configuration {
         xcodeBuild = try container.decodeIfPresent(XcodeBuildCheckerConfig.self, forKey: .xcodeBuild) ?? .default
         budgets = try container.decodeIfPresent(CheckerBudgetsConfig.self, forKey: .budgets) ?? .default
         soak = try container.decodeIfPresent(SoakConfig.self, forKey: .soak) ?? .default
+        clean = try container.decodeIfPresent(CleanConfig.self, forKey: .clean) ?? .default
         disclosure = try container.decodeIfPresent(DisclosureConfig.self, forKey: .disclosure) ?? .default
         consistency = try container.decodeIfPresent(ConsistencyCheckerConfig.self, forKey: .consistency) ?? .default
         ijs = try container.decodeIfPresent(IJSConfig.self, forKey: .ijs) ?? .default

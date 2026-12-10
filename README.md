@@ -27,6 +27,16 @@ Homebrew covers macOS 15+. On Linux, build from source — two `-Xcxx` flags are
 required, not optional, and [Install on Linux](#linux) explains why. Full install
 notes, including what to copy beside the binary, are under [Install](#install).
 
+## Reclaiming disk space
+
+```bash
+quality-gate clean sweep --root ~/code     # idle build output, across projects
+quality-gate clean landed --root ~/code    # worktrees and branches whose work has landed
+```
+
+Both only preview until you add `--apply`, and keep anything in use, tracked by git or unrecognised. Details in the
+DiskCleaner guide, [Reclaiming Disk Space](Sources/DiskCleaner/DiskCleaner.docc/ReclaimingDiskSpaceGuide.md).
+
 ## Requirements
 
 - **macOS 15+** — the package declares `.macOS(.v15)`. On macOS 14 it builds and then fails at launch with a dyld error.
