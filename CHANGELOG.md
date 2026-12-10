@@ -1,5 +1,7 @@
 ## [Unreleased]
 
+## [3.17.0] - 2026-12-10
+
 ### Added
 
 - **`quality-gate clean sweep`** removes idle build output across many projects, and **`quality-gate clean landed`** removes
@@ -4944,7 +4946,8 @@ First pinned binary release (arm64/x86_64, for quality-gate-action). Contains ev
 - Guide document covering vision, design philosophy, architecture, and integration patterns
 
 <!-- generated:changelog-links -->
-[Unreleased]: https://github.com/jpurnell/quality-gate-swift/compare/v3.16.0...HEAD
+[Unreleased]: https://github.com/jpurnell/quality-gate-swift/compare/v3.17.0...HEAD
+[3.17.0]: https://github.com/jpurnell/quality-gate-swift/compare/v3.16.0...v3.17.0
 [3.16.0]: https://github.com/jpurnell/quality-gate-swift/compare/v3.15.1...v3.16.0
 [3.15.1]: https://github.com/jpurnell/quality-gate-swift/compare/v3.15.0...v3.15.1
 [3.15.0]: https://github.com/jpurnell/quality-gate-swift/compare/v3.14.1...v3.15.0
