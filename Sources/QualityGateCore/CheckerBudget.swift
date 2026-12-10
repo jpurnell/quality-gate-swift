@@ -42,7 +42,7 @@ public enum CheckerBudget {
     /// so `clean` discards the figure along with the thing it is a statement about.
     static func record(named name: String, root: String) -> URL {
         URL(fileURLWithPath: root)
-            .appendingPathComponent(".build/quality-gate-duration-\(name)", isDirectory: false)
+            .appendingPathComponent(".build/\(GateArtifacts.durationPrefix)\(name)", isDirectory: false)
     }
 
     /// The last successful duration for `name`, or `nil` when there is no usable record.

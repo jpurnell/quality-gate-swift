@@ -478,7 +478,7 @@ public struct LegibilityAnalyzer: QualityChecker, Sendable {
     }
 
     private func writeArtifact(_ map: LegibilityMap, cwd: String, config: LegibilityAnalyzerConfig) {
-        let basePath = config.artifactPath ?? (cwd as NSString).appendingPathComponent(".build/legibility")
+        let basePath = config.artifactPath ?? (cwd as NSString).appendingPathComponent(".build/\(GateArtifacts.legibility)")
         let fileManager = FileManager.default
         do {
             // WriteGuard backstop (Phase 1): in foreign mode the CLI redirects

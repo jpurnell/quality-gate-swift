@@ -18,7 +18,7 @@ public struct ResultCache: Sendable {
 
     private static let logger = Logger(subsystem: "com.quality-gate", category: "ResultCache")
 
-    private let directory: URL
+    let directory: URL
 
     /// Creates a cache backed by `directory`.
     public init(directory: URL) {
@@ -30,7 +30,7 @@ public struct ResultCache: Sendable {
         ResultCache(
             directory: projectRoot
                 .appendingPathComponent(".build")
-                .appendingPathComponent("quality-gate-cache")
+                .appendingPathComponent(GateArtifacts.resultCache)
         )
     }
 

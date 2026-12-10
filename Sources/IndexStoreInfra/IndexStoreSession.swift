@@ -60,7 +60,7 @@ public final class IndexStoreSession: Sendable {
     /// so the database can never outlive — or answer for — a store that is gone.
     public static func databaseDirectory(for storePath: URL) -> URL {
         storePath.deletingLastPathComponent()
-            .appendingPathComponent("quality-gate-indexdb-\(storePath.lastPathComponent)")
+            .appendingPathComponent("\(GateArtifacts.indexDatabasePrefix)\(storePath.lastPathComponent)")
     }
 
     /// Opens an IndexStoreDB session with the persistent database for `storePath`.

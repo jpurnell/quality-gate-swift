@@ -542,7 +542,7 @@ struct QualityGateCLI: AsyncParsableCommand {
         // Cache location resolves through the run environment: the repo's
         // .build when resident, the overlay's cache dir when foreign.
         let resultCache = ResultCache(
-            directory: runEnvironment.cacheRoot.appendingPathComponent("quality-gate-cache"))
+            directory: runEnvironment.cacheRoot.appendingPathComponent(GateArtifacts.resultCache))
         // One digest map for the whole process — the runner's ~41 fingerprints and the
         // telemetry sidecars hash each input file exactly once between them.
         let digestCache = FileDigestCache()
