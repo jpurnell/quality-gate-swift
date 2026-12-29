@@ -9,7 +9,7 @@ import Testing
 /// Objects-normal/<arch>/<Target>-OutputFileMap.json`) and the native one
 /// (`<triple>/<config>/<Target>.build/output-file-map.json`) — so the index is exercised
 /// without a toolchain. The end-to-end suite runs the real one.
-/// See `project-companion/plans/proposals/AWarmBuildForgetsItsWarnings.md` §5, 12–17.
+/// See `project/plans/proposals/AWarmBuildForgetsItsWarnings.md` §5, 12–17.
 @Suite("CompileUnitIndex")
 struct CompileUnitIndexTests {
 
@@ -84,7 +84,7 @@ struct CompileUnitIndexTests {
     /// bytes, naming `Warns.swift`. Reading the mode off the map is therefore impossible — the
     /// debug map differs only in that its per-file records exist.
     ///
-    /// See `project-companion/plans/proposals/TheMapCannotTellYouWhichModeRan.md`.
+    /// See `project/plans/proposals/TheMapCannotTellYouWhichModeRan.md`.
     static let nativeReleaseObjects = ".build/arm64-apple-macosx/release/Fixture.build"
 
     @Test("Whole-module native: the unnamed module record is used when the named ones are absent")

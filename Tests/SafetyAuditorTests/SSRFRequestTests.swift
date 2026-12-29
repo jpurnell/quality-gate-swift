@@ -11,7 +11,7 @@ import Testing
 /// non-literal input **that reaches a call which opens a connection**, with no question asked
 /// about its host in between. Displayed, stored, returned and markup-only URLs are not reported.
 ///
-/// See `project-companion/plans/proposals/AURLIsNotARequest.md`.
+/// See `project/plans/proposals/AURLIsNotARequest.md`.
 @Suite("SSRF needs a request")
 struct SSRFRequestTests {
 

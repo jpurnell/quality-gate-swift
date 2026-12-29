@@ -17,7 +17,7 @@ import QualityGateCore
 /// (`XCBuildData/<id>.xcbuilddata/manifest.json`, the last id in `prior-build-descriptions.txt`)
 /// and the native build system's `<configuration>.yaml` each name the output file map of every
 /// target they build. The trees here are hand-written in those shapes.
-/// See `project-companion/plans/proposals/AWarmBuildForgetsItsWarnings.md`,
+/// See `project/plans/proposals/AWarmBuildForgetsItsWarnings.md`,
 /// "Found after shipping (2026-10-06)".
 @Suite("RecordedDiagnostics: compile units of a build that is gone")
 struct OrphanedCompileUnitsTests {

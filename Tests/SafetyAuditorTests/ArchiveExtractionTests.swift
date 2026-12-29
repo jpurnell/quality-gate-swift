@@ -14,7 +14,7 @@ import Testing
 /// SwiftZIP returns entries in memory and its consumers key a dictionary by `entry.path`, which is
 /// pinned below as clean.
 ///
-/// See `project-companion/plans/proposals/AnArchiveDescribesItself.md` §4.1, §4.2.
+/// See `project/plans/proposals/AnArchiveDescribesItself.md` §4.1, §4.2.
 @Suite("Archive extraction")
 struct ArchiveExtractionTests {
 

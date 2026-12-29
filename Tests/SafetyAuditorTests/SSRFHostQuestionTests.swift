@@ -14,7 +14,7 @@ import Testing
 /// What this pins: the forms that now count, and the ones that still must not — the host logged,
 /// bound and never compared, tested only for presence, or a value that carries the scheme alone.
 ///
-/// See `project-companion/plans/proposals/AURLIsNotARequest.md` §10.
+/// See `project/plans/proposals/AURLIsNotARequest.md` §10.
 @Suite("SSRF: a host carried into a value and compared")
 struct SSRFHostQuestionTests {
 

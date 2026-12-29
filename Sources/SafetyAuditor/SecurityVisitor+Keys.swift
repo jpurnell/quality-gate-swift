@@ -22,7 +22,7 @@ import SwiftSyntax
 /// ``SensitiveName``: labels of CryptoSwift initialisers and of `seal(…, nonce:)`, and the
 /// identifiers inside a digest's input.
 ///
-/// See `project-companion/plans/proposals/ACipherIsItsArguments.md` §3.3–§3.6.
+/// See `project/plans/proposals/ACipherIsItsArguments.md` §3.3–§3.6.
 extension SecurityVisitor {
 
     // MARK: - Vocabulary

@@ -1,5 +1,13 @@
 ## [Unreleased]
 
+### Changed
+
+- **The companion repository is referenced as `project/`.** `project` is now a symlink to the sibling
+  `quality-gate-swift-project`, ignored as `/project` (a symlink is a file to git, so the old `/project/` would not have
+  matched it). `masterPlanPath` is `project/master_plan.md`, where it named `../project-companion/`, a directory that did
+  not exist. Comments in `Sources/` and `Tests/` that cited `project-companion/…` now cite `project/…`; entries below
+  this one keep the old name.
+
 ## [3.17.0] - 2026-12-10
 
 ### Added

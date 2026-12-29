@@ -3,7 +3,7 @@ import Testing
 @testable import DocCodeAuditor
 
 /// A DocC tutorial's code is not in fences: each step names a file with `@Code(name:, file:, previousFile:)`, and nothing compiled
-/// those files until now (design: `project-companion/plans/proposals/ATutorialIsCodeNobodyCompiled.md`).
+/// those files until now (design: `project/plans/proposals/ATutorialIsCodeNobodyCompiled.md`).
 ///
 /// Real tutorials, real resource files, real `swiftc -typecheck`, real verdicts; the standard library only, so no built module is needed.
 @Suite("Tutorial fixtures", .serialized)

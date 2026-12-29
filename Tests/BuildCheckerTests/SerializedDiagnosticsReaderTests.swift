@@ -8,7 +8,7 @@ import QualityGateCore
 /// Both fixtures are real: `Warns.dia` and `Clean.dia` as Swift 6.4 wrote them for a two-file
 /// package built at `/private/tmp/qg-dia-fixture/Fixture`, embedded as base64 so the test needs
 /// no toolchain. `Warns.swift` drops the result of `loud()` at line 6, column 9.
-/// See `project-companion/plans/proposals/AWarmBuildForgetsItsWarnings.md` §5, 18–20.
+/// See `project/plans/proposals/AWarmBuildForgetsItsWarnings.md` §5, 18–20.
 @Suite("SerializedDiagnosticsReader")
 struct SerializedDiagnosticsReaderTests {
 

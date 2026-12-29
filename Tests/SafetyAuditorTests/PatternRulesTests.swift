@@ -10,7 +10,7 @@ import Testing
 /// shape, a pattern that arrives from outside the program, and an `NSPredicate` /
 /// `NSExpression` format string assembled at runtime.
 ///
-/// See `project-companion/plans/proposals/APatternIsAProgram.md` §5; test numbers in
+/// See `project/plans/proposals/APatternIsAProgram.md` §5; test numbers in
 /// the names are that section's. Where this differs from the proposal it is because
 /// `regex-from-input` reads the shared external-input model rather than "not a literal" — see
 /// the report in the PR.

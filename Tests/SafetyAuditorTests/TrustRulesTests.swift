@@ -11,7 +11,7 @@ import Testing
 /// actually switched off in the portfolio, NIOSSL's `certificateVerification = .none`, it had
 /// never heard of. These tests pin the widened rule and the three rules beside it.
 ///
-/// See `project-companion/plans/proposals/TrustHasMoreThanThreeOffSwitches.md` §5;
+/// See `project/plans/proposals/TrustHasMoreThanThreeOffSwitches.md` §5;
 /// the numbers in the test names are that section's.
 @Suite("Trust rules")
 struct TrustRulesTests {

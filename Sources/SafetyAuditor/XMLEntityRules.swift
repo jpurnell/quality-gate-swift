@@ -55,7 +55,7 @@ struct XMLSiteCounts: Sendable, Equatable {
 /// Name-matching on syntax, one expression at a time: an assignment, a call, a member access, a
 /// reference, a delegate method. Nothing is carried between statements, so a parser configured
 /// by a factory or options built across several lines are not seen — the proposal lists what
-/// that misses. See `project-companion/plans/proposals/AnEntityIsAFileRead.md`.
+/// that misses. See `project/plans/proposals/AnEntityIsAFileRead.md`.
 enum XMLEntityRules {
 
     static let externalRule = "security.xml-external-entities"

@@ -14,7 +14,7 @@ import Testing
 /// context as `SecurityContext` defines it, so a Monte Carlo draw from a seeded generator stays
 /// exactly as wanted as it was.
 ///
-/// See `project-companion/plans/proposals/ASeedIsNotASecret.md` §5; the numbers in the
+/// See `project/plans/proposals/ASeedIsNotASecret.md` §5; the numbers in the
 /// test names are that section's.
 @Suite("Randomness rules")
 struct RandomnessRulesTests {

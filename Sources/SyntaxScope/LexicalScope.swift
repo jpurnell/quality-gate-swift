@@ -15,7 +15,7 @@ import SwiftSyntax
 ///
 /// Semantic resolution — typealiases, protocol witnesses, generic constraints —
 /// stays in the index-backed pass, which degrades honestly when no index exists.
-/// See `project-companion/plans/proposals/RecursionNeedsScopeTracking.md`.
+/// See `project/plans/proposals/RecursionNeedsScopeTracking.md`.
 public struct LexicalScope: Sendable {
     /// One frame per enclosing block, closure, or case body.
     private var frames: [Set<String>]

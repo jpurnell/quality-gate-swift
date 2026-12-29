@@ -10,7 +10,7 @@ import SwiftSyntax
 /// appears — behind `CCAlgorithm(…)`, in a variable, qualified or not — and one more rule matches
 /// a function that claims a digest and calls nothing.
 ///
-/// See `project-companion/plans/proposals/ACipherIsItsArguments.md`.
+/// See `project/plans/proposals/ACipherIsItsArguments.md`.
 extension SecurityVisitor {
 
     // MARK: - Vocabulary

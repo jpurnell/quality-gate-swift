@@ -10,7 +10,7 @@ import Testing
 /// the same on every call (`static-iv`, CWE-329 / 1204 / 323), a password stretched too little or
 /// not at all (`weak-kdf`, CWE-916), and a key too short to matter (`weak-key-size`, CWE-326).
 ///
-/// See `project-companion/plans/proposals/ACipherIsItsArguments.md` §3.3–§3.6, §5.
+/// See `project/plans/proposals/ACipherIsItsArguments.md` §3.3–§3.6, §5.
 @Suite("Cipher keys: hardcoded-key, static-iv, weak-kdf, weak-key-size")
 struct CipherKeyTests {
 

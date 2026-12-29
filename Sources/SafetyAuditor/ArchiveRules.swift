@@ -8,7 +8,7 @@ import SwiftSyntax
 // there. `security.archive-path-escape` reports an entry's name joined onto a destination and
 // written without a containment check (zip-slip); `security.archive-symlink` reports a link whose
 // target the archive chose, created unchecked, and the switches that turn a library's own check
-// off. See `project-companion/plans/proposals/AnArchiveDescribesItself.md` §4.1, §4.2.
+// off. See `project/plans/proposals/AnArchiveDescribesItself.md` §4.1, §4.2.
 
 /// A loop that walks an archive, found around a join or a link.
 struct ArchiveLoop {

@@ -45,8 +45,8 @@ security:
   # occurrences are `git -c user.name=…` and `swift build -c release`, both
   # pinned by tests so a future rewrite cannot quietly start flagging them.
   #
-  # See project-companion/plans/proposals/CommandInjectionEarnsItsName.md, and
-  # project-companion/plans/completed/ProcessSafetyAuditorCatchesTheClass.md for the
+  # See project/plans/proposals/CommandInjectionEarnsItsName.md, and
+  # project/plans/completed/ProcessSafetyAuditorCatchesTheClass.md for the
   # containment half — note completed/, not proposals/, where the old comment
   # pointed after the file moved.
   #
@@ -146,7 +146,7 @@ doc-generated:
 # carrying that reason, never a pass: nothing is compared, and the run says so.
 status:
   guidelinesPath: "."
-  masterPlanPath: ../project-companion/master_plan.md
+  masterPlanPath: project/master_plan.md
 
 # A stamp naming its own commit cannot be right inside that commit, so the tracked file holds a
 # placeholder and the build scripts overwrite-then-restore it. That has failed twice (`d644d35`,

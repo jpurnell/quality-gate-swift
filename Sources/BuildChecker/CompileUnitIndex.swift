@@ -191,7 +191,7 @@ public struct CompileUnitIndex: Sendable, Equatable {
     /// Attribution does not depend on which unit found the record: a `.dia` names the absolute
     /// source path of every diagnostic it holds.
     ///
-    /// See `project-companion/plans/proposals/TheMapCannotTellYouWhichModeRan.md`.
+    /// See `project/plans/proposals/TheMapCannotTellYouWhichModeRan.md`.
     static func resolvingWholeModuleRecords(
         _ units: [CompileUnit], namedRecords: Set<String>
     ) -> [CompileUnit] {

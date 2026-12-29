@@ -11,7 +11,7 @@ import Testing
 /// read or written; that is where it is reported now, and a sound containment check clears it.
 /// The unsound one — a string prefix with no separator — is its own error.
 ///
-/// See `project-companion/plans/proposals/TraversalIsAJoin.md`.
+/// See `project/plans/proposals/TraversalIsAJoin.md`.
 @Suite("Path traversal")
 struct PathTraversalTests {
 

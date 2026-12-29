@@ -11,7 +11,7 @@ import Testing
 /// override; anything less leaves the finding standing and says why the marker failed; and a
 /// marker written for a different auditor does not reach security rules at all.
 ///
-/// See `project-companion/plans/proposals/AnAcknowledgementIsARecord.md`.
+/// See `project/plans/proposals/AnAcknowledgementIsARecord.md`.
 @Suite("Security acknowledgements")
 struct SecurityAcknowledgementTests {
 

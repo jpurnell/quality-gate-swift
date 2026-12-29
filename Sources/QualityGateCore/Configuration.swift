@@ -2077,7 +2077,7 @@ public struct Configuration: Sendable, Codable, Equatable {
     /// construct a `Configuration` and chdir afterwards included).
     ///
     /// A checker is a pure function of (root, configuration); this is the root half.
-    /// See `project-companion/plans/proposals/CheckerRootThreading.md`.
+    /// See `project/plans/proposals/CheckerRootThreading.md`.
     public var resolvedProjectRoot: URL {
         projectRoot ?? URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
     }

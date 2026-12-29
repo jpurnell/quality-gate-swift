@@ -15,7 +15,7 @@ import QualityGateCore
 ///
 /// The trees here are synthetic and the records' contents are supplied through the reader seam
 /// of `RecordedDiagnostics.collect`, because the question is which records to believe, not how
-/// to decode one. See `project-companion/plans/proposals/AWarmBuildForgetsItsWarnings.md`,
+/// to decode one. See `project/plans/proposals/AWarmBuildForgetsItsWarnings.md`,
 /// "Found after shipping (2026-10-06)".
 @Suite("RecordedDiagnostics: a record older than the file it describes")
 struct StaleRecordedDiagnosticsTests {

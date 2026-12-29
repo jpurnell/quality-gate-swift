@@ -24,7 +24,7 @@ struct TypeFacts: Equatable {
 /// looks in a bucket the asking file does not import. Refusing means the extension is
 /// treated as non-isolated, which reports nothing.
 ///
-/// See `project-companion/plans/proposals/AnExtensionInheritsIsolation.md`.
+/// See `project/plans/proposals/AnExtensionInheritsIsolation.md`.
 struct IsolationTable {
     /// module bucket → qualified type name → every declaration found under that name.
     private(set) var facts: [String: [String: [TypeFacts]]] = [:]

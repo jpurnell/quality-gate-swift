@@ -25,7 +25,7 @@ import SwiftSyntax
 /// Every finding goes through ``SecurityVisitor/report(_:)``, so a `// SECURITY:` reason is
 /// validated and recorded exactly as it is for every other security rule.
 ///
-/// See `project-companion/plans/proposals/TrustHasMoreThanThreeOffSwitches.md`.
+/// See `project/plans/proposals/TrustHasMoreThanThreeOffSwitches.md`.
 extension SecurityVisitor {
 
     // MARK: - Positions where a certificate-verification mode is chosen

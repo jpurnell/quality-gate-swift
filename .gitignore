@@ -56,7 +56,11 @@ build/
 # Cloning either one *inside* this tree is the failure mode these lines catch. If a
 # .git appears under development-guidelines/, something re-cloned it in place and this
 # repository has a nested repository again.
-/project/
+#
+# `/project` has no trailing slash because `project` is a symlink to the sibling, and git
+# treats a symlink as a file: `/project/` matches only a directory and would leave the link
+# untracked, one `git add .` from being committed.
+/project
 /development-guidelines/
 /.claude/skills/
 

@@ -10,7 +10,7 @@ import Testing
 /// `CCCryptorCreate` — and whose *arguments* are the defect: an algorithm constant, a mode bit.
 /// And one way calls nothing at all: a function that says it hashes a secret and folds bytes.
 ///
-/// See `project-companion/plans/proposals/ACipherIsItsArguments.md`.
+/// See `project/plans/proposals/ACipherIsItsArguments.md`.
 @Suite("Cipher arguments: broken-cipher, ecb-mode, homemade-digest")
 struct CipherArgumentTests {
 

@@ -2,7 +2,7 @@ import Foundation
 import Testing
 @testable import QualityGateCore
 
-/// Problem B of `project-companion/plans/proposals/CheckerAutoDiscovery.md`: an unrecognized
+/// Problem B of `project/plans/proposals/CheckerAutoDiscovery.md`: an unrecognized
 /// `.quality-gate.yml` key is a finding now, not a silent discard. Expected values are written by hand from the
 /// schema's own known keys.
 @Suite("UnknownConfigurationKeys")

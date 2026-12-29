@@ -7,7 +7,7 @@ import QualityGateCore
 ///
 /// The records are the real Swift 6.4 `.dia` files embedded in
 /// `SerializedDiagnosticsReaderTests`; the directory trees and maps are synthetic.
-/// See `project-companion/plans/proposals/AWarmBuildForgetsItsWarnings.md` §3.1–3.2.
+/// See `project/plans/proposals/AWarmBuildForgetsItsWarnings.md` §3.1–3.2.
 @Suite("RecordedDiagnostics")
 struct RecordedDiagnosticsTests {
     typealias Tree = CompileUnitIndexTests.Tree

@@ -90,12 +90,19 @@ DESIGN → RED (failing test) → GREEN (minimum to pass) → REFACTOR → DOCUM
 
 This repository is public and holds the code. The **reasoning** — master plan, design
 proposals, checklists and session summaries — lives in a separate **private** companion,
-cloned as a sibling:
+cloned as a sibling and linked in as `project/`:
 
 ```
-quality-gate-swift/           ← here: Sources, Tests, docs, CHANGELOG
-project-companion/   ← private: master_plan, plans, proposals, summaries
+quality-gate-swift/            ← here: Sources, Tests, docs, CHANGELOG
+  project -> ../quality-gate-swift-project   (symlink, ignored as `project`)
+quality-gate-swift-project/    ← private: master_plan, plans, proposals, reviews, summaries
 ```
+
+Every reference in this repository says `project/…`, so it resolves through the link in any
+paired checkout. `project/` must stay a link: a plain directory there is a second, unversioned
+copy. That happened here — until 2026-12-29 `project/` was a gitignored directory holding two
+open proposals that existed in no repository, and references said `project-companion/`, a
+name nothing had. Past CHANGELOG entries keep that old name.
 
 The split is deliberate and its rationale is in `development-guidelines/rules/
 project_companion_repo.md`: a proposal records *why* a checker exists, and that answer often
@@ -116,8 +123,8 @@ before writing code, and reference it by path from the code commit.
 - **End**: Create a session summary in the companion's `summaries/<YYYY-MM-DD>_<TaskName>.md`
 
 Both lived at this repository's root until 2026-09-08, when they moved to the companion so
-this repository could be made public. `.quality-gate.yml`'s `masterPlanPath` points at the
-companion; a checker that needs the plan reports it as unavailable rather than passing, so a
+this repository could be made public. `.quality-gate.yml`'s `masterPlanPath` is
+`project/master_plan.md`; a checker that needs the plan reports it as unavailable rather than passing, so a
 clone without the companion cannot mistake absence for compliance.
 
 ## Build Feedback

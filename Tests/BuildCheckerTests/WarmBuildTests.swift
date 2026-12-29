@@ -14,7 +14,7 @@ import QualityGateCore
 /// Serialized: every test spawns several builds, and a dozen concurrent `swift build`s on a
 /// loaded machine is how a three-minute limit gets missed for reasons that are not the code's.
 ///
-/// See `project-companion/plans/proposals/AWarmBuildForgetsItsWarnings.md` §5, 1–11.
+/// See `project/plans/proposals/AWarmBuildForgetsItsWarnings.md` §5, 1–11.
 @Suite("BuildChecker: a warm build keeps its warnings", .serialized)
 struct WarmBuildTests {
 

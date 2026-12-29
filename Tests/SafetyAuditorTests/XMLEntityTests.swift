@@ -11,7 +11,7 @@ import Testing
 /// in every configuration the probe could build. The safe state of the portfolio is an accident
 /// of which class was reached for; these rules make it a checked one.
 ///
-/// See `project-companion/plans/proposals/AnEntityIsAFileRead.md` §5. Test numbers in
+/// See `project/plans/proposals/AnEntityIsAFileRead.md` §5. Test numbers in
 /// the names are that section's.
 @Suite("XML entities")
 struct XMLEntityTests {

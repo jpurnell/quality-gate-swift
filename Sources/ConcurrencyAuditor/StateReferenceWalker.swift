@@ -16,7 +16,7 @@ import SyntaxScope
 /// member is the instance's whatever locals are in scope, so the scope does not apply
 /// on that branch.
 ///
-/// See `project-companion/plans/proposals/AShadowIsNotTheProperty.md`.
+/// See `project/plans/proposals/AShadowIsNotTheProperty.md`.
 final class StateReferenceWalker: SyntaxVisitor {
     /// Which members reached through `self` count as touching state.
     enum SelfMembers {
