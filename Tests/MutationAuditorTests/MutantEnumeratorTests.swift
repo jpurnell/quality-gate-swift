@@ -79,6 +79,20 @@ struct MutantEnumeratorTests {
         #expect(result.mutants.contains { $0.op == .negate })
     }
 
+    @Test("a comparison in a condition whose operands are not zero is mutated, not skipped")
+    func nonZeroConditionMutated() {
+        let result = mutants("func f(a: Int, b: Int) { if a > b {} }")
+        #expect(result.mutants.filter { $0.op == .boundary }.count == 1)
+        #expect(result.skipped["zero-guard"] == nil)
+    }
+
+    @Test("a comparison against zero inside a closure in a condition is not a guard of that condition")
+    func closureInConditionMutated() {
+        let result = mutants("func f(xs: [Int]) { if xs.contains(where: { $0 > 0 }) {} }")
+        #expect(result.mutants.filter { $0.op == .boundary }.count == 1)
+        #expect(result.skipped["zero-guard"] == nil)
+    }
+
     @Test("swapping an operation whose right operand is its identity is skipped and counted", arguments: [
         "func f(a: Int, b: Int) -> Int { a + b + 0 }",
         "func f(a: Int) -> Int { a - 0 }",

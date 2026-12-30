@@ -5,6 +5,53 @@ import Testing
 @Suite("MutantTiming")
 struct MutantTimingTests {
 
+    // Edges found by running the checker on this file: each test kills a mutant that survived.
+
+    @Test("the default history keeps the last 200 samples")
+    func defaultCapacity() {
+        var history = DurationHistory()
+        for seconds in 0..<201 { history.record(Double(seconds)) }
+        #expect(history.samples.count == 200)
+        #expect(abs((history.samples.first ?? -1) - 1) < 1e-12)
+    }
+
+    @Test("a capacity below one keeps one sample")
+    func capacityFloor() {
+        var history = DurationHistory(capacity: 0)
+        history.record(4)
+        history.record(5)
+        #expect(history.samples.count == 1)
+    }
+
+    @Test("a duration under a second is a duration")
+    func subSecond() {
+        var history = DurationHistory()
+        history.record(0.5)
+        #expect(history.samples.count == 1)
+        #expect(abs(history.mean - 0.5) < 1e-12)
+    }
+
+    @Test("no samples have mean 0; one sample has deviation 0; two have the n − 1 deviation")
+    func smallSamples() {
+        #expect(abs(DurationHistory().mean) < 1e-12)
+        var one = DurationHistory()
+        one.record(7)
+        #expect(abs(one.standardDeviation) < 1e-12)
+        var two = DurationHistory()
+        two.record(1)
+        two.record(3)
+        #expect(abs(two.standardDeviation - 2.0.squareRoot()) < 1e-12)
+    }
+
+    @Test("a negative mutant count costs nothing")
+    func negativeBudget() throws {
+        var history = DurationHistory()
+        for seconds in [10.0, 11.0, 12.0] { history.record(seconds) }
+        let budget = try #require(history.budget(mutants: -2))
+        #expect(abs(budget) < 1e-12)
+    }
+
+
     private func close(_ a: [Double], _ b: [Double]) -> Bool {
         a.count == b.count && zip(a, b).allSatisfy { abs($0 - $1) < 1e-9 }
     }

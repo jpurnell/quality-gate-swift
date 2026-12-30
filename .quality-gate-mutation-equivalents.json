@@ -1,0 +1,39 @@
+{
+  "equivalents" : [
+    {
+      "fileDigest" : "3084b0a4ead57c6c77cf09b319f856292583d2510070175ac20441c83792ae6a",
+      "justification" : "A parsed binary operator always has an operand after it in its expression list, so this bounds guard holds whichever way the index is offset.",
+      "mutant" : "Sources\/MutationAuditor\/MutantEnumerator.swift:161:103:arithmetic:-"
+    },
+    {
+      "fileDigest" : "3084b0a4ead57c6c77cf09b319f856292583d2510070175ac20441c83792ae6a",
+      "justification" : "A parsed binary operator always has an operand after it in its expression list, so index + 1 is never equal to the count and the guard holds either way.",
+      "mutant" : "Sources\/MutationAuditor\/MutantEnumerator.swift:161:107:boundary:<="
+    },
+    {
+      "fileDigest" : "3084b0a4ead57c6c77cf09b319f856292583d2510070175ac20441c83792ae6a",
+      "justification" : "Sort key is (offset, operator); no two mutants share both, so a non-strict comparison never meets a tie and the order is the same.",
+      "mutant" : "Sources\/MutationAuditor\/MutantEnumerator.swift:27:77:boundary:<="
+    },
+    {
+      "fileDigest" : "b09bc2fde5f5aa5124412c84c802d71072a56bd145c8672955c4880bd1bb5154",
+      "justification" : "The regex captures only digits, so Int(...) parses and the fallback is unreachable short of a count overflowing Int.",
+      "mutant" : "Sources\/MutationAuditor\/MutantTiming.swift:102:69:constant:1"
+    },
+    {
+      "fileDigest" : "b09bc2fde5f5aa5124412c84c802d71072a56bd145c8672955c4880bd1bb5154",
+      "justification" : "At count == capacity the trim removes count - capacity = 0 elements, so trimming on equality changes nothing.",
+      "mutant" : "Sources\/MutationAuditor\/MutantTiming.swift:27:26:boundary:>="
+    },
+    {
+      "fileDigest" : "b09bc2fde5f5aa5124412c84c802d71072a56bd145c8672955c4880bd1bb5154",
+      "justification" : "Sum of (x + m)(x - m) is sum x^2 - n m^2, which equals sum (x - m)^2 when m is the mean: the algebra makes this swap equivalent.",
+      "mutant" : "Sources\/MutationAuditor\/MutantTiming.swift:40:52:arithmetic:+"
+    },
+    {
+      "fileDigest" : "b09bc2fde5f5aa5124412c84c802d71072a56bd145c8672955c4880bd1bb5154",
+      "justification" : "Sum of (x - m)(x + m) is sum x^2 - n m^2, which equals sum (x - m)^2 when m is the mean: the algebra makes this swap equivalent.",
+      "mutant" : "Sources\/MutationAuditor\/MutantTiming.swift:40:66:arithmetic:+"
+    }
+  ]
+}
