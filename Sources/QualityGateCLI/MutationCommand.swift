@@ -63,23 +63,14 @@ struct MutationCommand: AsyncParsableCommand {
                 if regression == nil, let data = FileManager.default.contents(atPath: path) {
                     print(String(decoding: data, as: UTF8.self))
                 } else {
-                    print(Self.render(result.diagnostics))
+                    print(MutationDiagnostics.render(result.diagnostics))
                 }
             } else {
-                print(Self.render(result.diagnostics))
+                print(MutationDiagnostics.render(result.diagnostics))
             }
             if strict, result.status != .passed { throw ExitCode(1) }
         }
 
-        /// `file:line:col: severity: [rule] message`, the form Xcode and terminals make clickable.
-        static func render(_ diagnostics: [Diagnostic]) -> String {
-            diagnostics.map { diagnostic in
-                let place = [diagnostic.filePath, diagnostic.lineNumber.map(String.init), diagnostic.columnNumber.map(String.init)]
-                    .compactMap { $0 }.joined(separator: ":")
-                let prefix = place.isEmpty ? "" : place + ": "
-                return "\(prefix)\(diagnostic.severity.rawValue): [\(diagnostic.ruleId ?? "mutation")] \(diagnostic.message)"
-            }.joined(separator: "\n")
-        }
     }
 
     struct Acknowledge: AsyncParsableCommand {

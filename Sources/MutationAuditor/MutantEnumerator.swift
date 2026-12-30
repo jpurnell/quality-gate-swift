@@ -108,7 +108,10 @@ public enum MutantEnumerator {
                 skipped["identity-operand", default: 0] += 1
                 return .skipChildren
             }
-            record(node.operator, op: op, original: spelling, replacement: partner)
+            let operands = simpleOperands(of: Syntax(node))
+            record(node.operator, op: op, original: spelling, replacement: partner,
+                   site: MutationSite(operatorSpelling: spelling, lhs: operands?.lhs, rhs: operands?.rhs,
+                                      parameters: parameters(around: Syntax(node))))
             return .skipChildren
         }
 
@@ -122,27 +125,68 @@ public enum MutantEnumerator {
             guard let value = MutantEnumerator.integerValue(spelling) else { return .skipChildren }
             let (next, overflow) = value.addingReportingOverflow(1)
             guard !overflow else { return .skipChildren }
-            record(node.literal, op: .constant, original: spelling, replacement: String(next))
+            record(node.literal, op: .constant, original: spelling, replacement: String(next), site: comparisonSite(of: node))
             return .skipChildren
         }
 
         override func visit(_ node: ConditionElementSyntax) -> SyntaxVisitorContinueKind {
             guard !isExcluded(node), case .expression(let expression) = node.condition else { return .visitChildren }
             let text = expression.trimmedDescription
-            record(expression, op: .negate, original: text, replacement: "!(\(text))")
+            record(expression, op: .negate, original: text, replacement: "!(\(text))",
+                   site: MutationSite(condition: text, parameters: parameters(around: Syntax(node))))
             return .visitChildren
         }
 
         // MARK: Helpers
 
-        private func record(_ node: some SyntaxProtocol, op: MutationOperator, original: String, replacement: String) {
+        private func record(_ node: some SyntaxProtocol, op: MutationOperator, original: String, replacement: String,
+                            site: MutationSite?) {
             let start = node.positionAfterSkippingLeadingTrivia
             let end = node.endPositionBeforeTrailingTrivia
             let location = converter.location(for: start)
             found.append(Mutant(
                 file: file, line: location.line, column: location.column, op: op, original: original,
                 replacement: replacement, utf8Offset: start.utf8Offset, utf8Length: end.utf8Offset - start.utf8Offset,
-                function: enclosingDeclaration(of: Syntax(node))))
+                function: enclosingDeclaration(of: Syntax(node)), site: site))
+        }
+
+        /// The operands of `operatorNode` when its expression is exactly `lhs <operator> rhs`.
+        private func simpleOperands(of operatorNode: Syntax) -> (lhs: String, rhs: String)? {
+            guard let list = operatorNode.parent?.as(ExprListSyntax.self) else { return nil }
+            let elements = Array(list)
+            guard elements.count == 3, Syntax(elements[1]).id == operatorNode.id else { return nil }
+            return (elements[0].trimmedDescription, elements[2].trimmedDescription)
+        }
+
+        /// For a literal that is one side of a simple comparison, the comparison; otherwise only the parameters.
+        private func comparisonSite(of literal: IntegerLiteralExprSyntax) -> MutationSite {
+            let parameters = parameters(around: Syntax(literal))
+            guard let list = literal.parent?.as(ExprListSyntax.self) else { return MutationSite(parameters: parameters) }
+            let elements = Array(list)
+            guard elements.count == 3, let comparison = elements[1].as(BinaryOperatorExprSyntax.self),
+                  let (op, _) = MutantEnumerator.binaryPartners[comparison.operator.text], op == .boundary || op == .equality
+            else { return MutationSite(parameters: parameters) }
+            return MutationSite(operatorSpelling: comparison.operator.text, lhs: elements[0].trimmedDescription,
+                                rhs: elements[2].trimmedDescription, parameters: parameters)
+        }
+
+        /// The names the enclosing function's body uses for its parameters.
+        private func parameters(around node: Syntax) -> [String] {
+            var current = node.parent
+            while let parent = current {
+                if let function = parent.as(FunctionDeclSyntax.self) {
+                    return names(function.signature.parameterClause.parameters)
+                }
+                if let initializer = parent.as(InitializerDeclSyntax.self) {
+                    return names(initializer.signature.parameterClause.parameters)
+                }
+                current = parent.parent
+            }
+            return []
+        }
+
+        private func names(_ parameters: FunctionParameterListSyntax) -> [String] {
+            parameters.map { ($0.secondName ?? $0.firstName).text }.filter { $0 != "_" }
         }
 
         /// The elements either side of `node` in its unfolded operator sequence.

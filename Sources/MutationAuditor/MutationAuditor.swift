@@ -184,6 +184,19 @@ public struct MutationAuditor: QualityChecker {
 
 /// Turning reports into diagnostics: one per survivor, so every output format works unchanged.
 public enum MutationDiagnostics {
+    /// `file:line:col: severity: [rule] message`, the form Xcode and terminals make clickable. A diagnostic with a
+    /// recommendation is followed by a `note: [mutation.fix]` at the same place, which Xcode attaches to it.
+    public static func render(_ diagnostics: [Diagnostic]) -> String {
+        diagnostics.flatMap { diagnostic -> [String] in
+            let place = [diagnostic.filePath, diagnostic.lineNumber.map(String.init), diagnostic.columnNumber.map(String.init)]
+                .compactMap { $0 }.joined(separator: ":")
+            let prefix = place.isEmpty ? "" : place + ": "
+            let line = "\(prefix)\(diagnostic.severity.rawValue): [\(diagnostic.ruleId ?? "mutation")] \(diagnostic.message)"
+            guard let fix = diagnostic.suggestedFix else { return [line] }
+            return [line, "\(prefix)note: [mutation.fix] \(fix)"]
+        }.joined(separator: "\n")
+    }
+
     /// Diagnostics for a mutant run.
     public static func mutants(_ report: MutationReport, emptyScopeReason: String) -> [Diagnostic] {
         var diagnostics: [Diagnostic] = []
@@ -199,14 +212,15 @@ public enum MutationDiagnostics {
                 severity: .warning,
                 message: "`\(mutant.original)` → `\(mutant.replacement)`\(place): no test failed (\(result.tests.joined(separator: ", ")))",
                 filePath: mutant.file, lineNumber: mutant.line, columnNumber: mutant.column, ruleId: "mutation.survived",
-                suggestedFix: "Write the test that fails for this change, remove the code if nothing depends on it, or, if the change cannot alter behaviour, acknowledge it: quality-gate mutation acknowledge '\(mutant.id)' --reason \"…\""))
+                suggestedFix: MutationAdvice.recommend(for: mutant)))
         }
         let uncovered = Dictionary(grouping: report.results.filter { $0.outcome == .uncovered }) { "\($0.mutant.file):\($0.mutant.line)" }
         for (_, group) in uncovered.sorted(by: { $0.key < $1.key }) {
             guard let first = group.first else { continue }
             diagnostics.append(Diagnostic(
                 severity: .note, message: "no test executes this line (\(group.count) mutant\(group.count == 1 ? "" : "s") not run)",
-                filePath: first.mutant.file, lineNumber: first.mutant.line, ruleId: "mutation.uncovered"))
+                filePath: first.mutant.file, lineNumber: first.mutant.line, ruleId: "mutation.uncovered",
+                suggestedFix: MutationAdvice.uncovered(function: first.mutant.function)))
         }
         for record in report.notAnalyzed {
             diagnostics.append(Diagnostic(severity: .warning, message: "not analyzed: \(record.reason)", filePath: record.path,

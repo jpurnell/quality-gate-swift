@@ -21,11 +21,13 @@ It is opt-in and advisory: not in the default set, and every finding is a warnin
 
 - ``MutationAuditor/MutationAuditor``
 - ``MutationDiagnostics``
+- ``MutationAdvice``
 
 ### Mutants
 
 - ``MutantEnumerator``
 - ``Mutant``
+- ``MutationSite``
 - ``MutationOperator``
 - ``MutantClass``
 

@@ -5,7 +5,9 @@
 - **`mutation`: tests must fail when the code is wrong.** An opt-in, advisory checker (`quality-gate mutation`,
   `--check mutation`). It applies small faults one at a time to a scratch clone under `.build/gate-mutation/`, never to
   the working tree, runs the tests that exercise the file, and reports every fault no test noticed at its place
-  (`mutation.survived`) and every line no test executes (`mutation.uncovered`). A first pass runs every covered mutant;
+  (`mutation.survived`) and every line no test executes (`mutation.uncovered`). Each survivor recommends the test that
+  would kill it — for `age >= 18` → `>`, "test `isAdult(_:)` with `age` = 18: there `>=` gives true and `>` gives
+  false" — as a `note: [mutation.fix]`, the diagnostic's suggested fix, and `advice` in `--json`. A first pass runs every covered mutant;
   later passes reuse verdicts while the file, its tests, the operators and the toolchain are unchanged, and time a mutant
   out at the mean plus three standard deviations of recent ones, confirmed by one retry at twice that. A red, flaky or
   empty baseline is *not analyzed*, never a score; a run that examined nothing is a warning, never a skip. Two shapes

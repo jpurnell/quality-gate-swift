@@ -14,6 +14,8 @@ public struct MutantResult: Sendable, Codable, Equatable {
     public let reused: Bool
     /// Whether a valid, digest-bound acknowledgement says this survivor is equivalent (ADR-003).
     public var acknowledgedEquivalent: Bool
+    /// For a survivor, the test it asks for (`MutationAdvice`); `nil` for every other outcome.
+    public let advice: String?
 
     /// Creates a result.
     public init(mutant: Mutant, outcome: MutantClass, seconds: Double, tests: [String], reused: Bool,
@@ -24,6 +26,7 @@ public struct MutantResult: Sendable, Codable, Equatable {
         self.tests = tests
         self.reused = reused
         self.acknowledgedEquivalent = acknowledgedEquivalent
+        self.advice = outcome == .survived ? MutationAdvice.recommend(for: mutant) : nil
     }
 }
 

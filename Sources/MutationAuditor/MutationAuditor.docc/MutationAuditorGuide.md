@@ -70,9 +70,24 @@ capped run says it is incomplete.
 
 ### What to do with a survivor
 
-1. **Write the test that kills it.** The diagnostic names the tests that ran.
+Every survivor comes with a recommendation (`note: [mutation.fix]` in text output, `advice` in `--json`, the
+diagnostic's suggested fix in Xcode and the reporters). Where the code compares a parameter with a literal it names the
+input that separates the original from the mutant, and what each gives there:
+
+```text
+Sources/Adult/Adult.swift:2:9: warning: [mutation.survived] `>=` → `>` in isAdult(_:): no test failed (AdultTests)
+Sources/Adult/Adult.swift:2:9: note: [mutation.fix] Test `isAdult(_:)` with `age` = 18: there `>=` gives true and `>` gives false; no other input tells them apart.
+```
+
+In a longer expression, or against a value the caller cannot set, it names the case (both sides equal, exactly one side
+true, both branches) without inventing a value. It never writes the assertion: what the *function* should return is
+not knowable from the syntax, and a guessed expectation is a test that passes for the wrong reason.
+
+1. **Write the test that kills it.** The recommendation says which; the diagnostic names the tests that ran.
 2. **Remove the code**, if nothing observable depends on it.
-3. **Acknowledge it as equivalent**, if the change cannot alter behaviour:
+3. **Acknowledge it as equivalent**, if the change cannot alter behaviour. Check the claim with a test first where you
+   can: two arithmetic forms that are equal in algebra are not equal in floating point, and that has been mistaken for
+   equivalence before.
 
 ```bash
 quality-gate mutation acknowledge 'Sources/Pricing/Tax.swift:41:17:boundary:>=' \
