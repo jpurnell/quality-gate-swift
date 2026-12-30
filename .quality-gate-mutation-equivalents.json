@@ -17,23 +17,8 @@
     },
     {
       "fileDigest" : "b09bc2fde5f5aa5124412c84c802d71072a56bd145c8672955c4880bd1bb5154",
-      "justification" : "The regex captures only digits, so Int(...) parses and the fallback is unreachable short of a count overflowing Int.",
-      "mutant" : "Sources\/MutationAuditor\/MutantTiming.swift:102:69:constant:1"
-    },
-    {
-      "fileDigest" : "b09bc2fde5f5aa5124412c84c802d71072a56bd145c8672955c4880bd1bb5154",
       "justification" : "At count == capacity the trim removes count - capacity = 0 elements, so trimming on equality changes nothing.",
       "mutant" : "Sources\/MutationAuditor\/MutantTiming.swift:27:26:boundary:>="
-    },
-    {
-      "fileDigest" : "b09bc2fde5f5aa5124412c84c802d71072a56bd145c8672955c4880bd1bb5154",
-      "justification" : "Sum of (x + m)(x - m) is sum x^2 - n m^2, which equals sum (x - m)^2 when m is the mean: the algebra makes this swap equivalent.",
-      "mutant" : "Sources\/MutationAuditor\/MutantTiming.swift:40:52:arithmetic:+"
-    },
-    {
-      "fileDigest" : "b09bc2fde5f5aa5124412c84c802d71072a56bd145c8672955c4880bd1bb5154",
-      "justification" : "Sum of (x - m)(x + m) is sum x^2 - n m^2, which equals sum (x - m)^2 when m is the mean: the algebra makes this swap equivalent.",
-      "mutant" : "Sources\/MutationAuditor\/MutantTiming.swift:40:66:arithmetic:+"
     }
   ]
 }

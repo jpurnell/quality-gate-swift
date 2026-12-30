@@ -44,6 +44,15 @@ struct MutantTimingTests {
         #expect(abs(two.standardDeviation - 2.0.squareRoot()) < 1e-12)
     }
 
+    @Test("the deviation is computed stably when the durations sit far from zero")
+    func stableDeviation() {
+        // Σ(x+m)(x−m) equals Σ(x−m)² in algebra but not in floating point: the difference is 2m·Σ(x−m), and the
+        // rounding left in Σ(x−m) is multiplied by a large mean. The two-pass form gives 0.1528; the other gives 18.9.
+        var history = DurationHistory()
+        for seconds in [1e9 + 0.1, 1e9 + 0.2, 1e9 + 0.4] { history.record(seconds) }
+        #expect(abs(history.standardDeviation - 0.152752) < 1e-3)
+    }
+
     @Test("a negative mutant count costs nothing")
     func negativeBudget() throws {
         var history = DurationHistory()
@@ -118,6 +127,11 @@ struct MutantTimingTests {
 
 @Suite("TestOutput")
 struct TestOutputTests {
+    @Test("a test count too large for an Int is no tests, so a baseline cannot pass on it")
+    func overflowingCount() {
+        #expect(TestOutput.testsRan("Test run with 99999999999999999999 tests in 1 suite passed") == 0)
+    }
+
     @Test("a test bundle that was never built is recognised, and an ordinary failure is not")
     func missingBundle() {
         #expect(TestOutput.isMissingBundle("error: /c/.build/out/Products/Debug/XTests.xctest doesn't exist in file system"))
