@@ -70,6 +70,13 @@ struct MutantTimingTests {
 
 @Suite("TestOutput")
 struct TestOutputTests {
+    @Test("a test bundle that was never built is recognised, and an ordinary failure is not")
+    func missingBundle() {
+        #expect(TestOutput.isMissingBundle("error: /c/.build/out/Products/Debug/XTests.xctest doesn't exist in file system"))
+        #expect(!TestOutput.isMissingBundle("Test run with 3 tests in 1 suite failed"))
+        #expect(!TestOutput.isMissingBundle("error: /c/notes.txt doesn't exist in file system"))
+    }
+
 
     @Test("tests ran is read from Swift Testing and XCTest summaries, summed")
     func testsRan() {

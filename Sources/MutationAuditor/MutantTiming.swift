@@ -103,6 +103,11 @@ public enum TestOutput {
         }
     }
 
+    /// Whether `swift test --skip-build` stopped because a test bundle of another target was never built.
+    public static func isMissingBundle(_ log: String) -> Bool {
+        ContainedPath.lines(log).contains { $0.contains(".xctest") && $0.contains("doesn't exist in file system") }
+    }
+
     /// Whether the output reports a Swift compile error.
     public static func hasCompileError(_ log: String) -> Bool {
         log.contains(/\.swift:\d+:\d+: (?:\x{1B}\[[0-9;]*m)*error:/)

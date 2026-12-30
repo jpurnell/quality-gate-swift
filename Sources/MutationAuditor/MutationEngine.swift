@@ -212,8 +212,19 @@ public struct MutationEngine: Sendable {
                 return .failed("the baseline build of \(test) failed: \(tail(build.log))")
             }
         }
-        let first = shell.run(swift, testArguments(tests, coverage: true), in: clone.path, timeout: Self.coldStepLimit)
+        var first = shell.run(swift, testArguments(tests, coverage: true), in: clone.path, timeout: Self.coldStepLimit)
         seconds += first.seconds
+        // `swift test --skip-build` loads every test bundle of the package, and a targeted build makes one. A new
+        // clone has none of the others, so it is built in full once; the clone persists, so later runs find them.
+        if first.exitCode != 0, TestOutput.isMissingBundle(first.log) {
+            let full = shell.run(swift, ["build", "--build-tests", "--enable-code-coverage"], in: clone.path, timeout: Self.coldStepLimit)
+            seconds += full.seconds
+            guard full.exitCode == 0, !full.timedOut else {
+                return .failed("the clone's first full test build failed: \(tail(full.log))")
+            }
+            first = shell.run(swift, testArguments(tests, coverage: true), in: clone.path, timeout: Self.coldStepLimit)
+            seconds += first.seconds
+        }
         let ran = TestOutput.testsRan(first.log)
         guard first.exitCode == 0, !first.timedOut else {
             return .failed("the baseline is red: \(tests.joined(separator: ", ")) failed before any mutant (\(tail(first.log)))")

@@ -125,6 +125,27 @@ struct MutationEngineTests {
         #expect(report.notAnalyzed.isEmpty)
     }
 
+    @Test("a fresh clone missing other targets' test bundles is built once in full, then the baseline is retried")
+    func missingBundlesBuiltOnce() throws {
+        let fixture = try EngineFixture(source: Self.isAdult)
+        defer { fixture.cleanUp() }
+        let fullyBuilt = Mutex(false)
+        let inner = fixture.shell { source in source.contains("19") }
+        let shell = FakeShell { arguments, clone, timeout in
+            if arguments.first == "build", arguments.contains("--build-tests") { fullyBuilt.withLock { $0 = true } }
+            if arguments.first == "test", !fullyBuilt.withLock({ $0 }) {
+                return StepResult(exitCode: 1, timedOut: false, seconds: 0.2, log:
+                    "error: \(clone)/.build/out/Products/Debug/OtherTests.xctest doesn't exist in file system")
+            }
+            return inner.respond(arguments, clone, timeout)
+        }
+        let report = fixture.engine(shell).run(MutationRequest(files: [EngineFixture.file], scope: "files", seed: 42))
+        #expect(outcomes(report) == [">=->> survived", "18->19 killed"])
+        #expect(report.notAnalyzed.isEmpty)
+        let fullBuilds = shell.calls.withLock { $0.filter { $0.arguments.contains("--build-tests") }.count }
+        #expect(fullBuilds == 1)
+    }
+
     @Test("the working tree is byte-for-byte the same after a run, and the clone is restored")
     func treeUntouched() throws {
         let fixture = try EngineFixture(source: Self.isAdult)
