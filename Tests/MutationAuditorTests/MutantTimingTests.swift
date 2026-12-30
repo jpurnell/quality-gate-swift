@@ -8,11 +8,12 @@ struct MutantTimingTests {
     // Edges found by running the checker on this file: each test kills a mutant that survived.
 
     @Test("the default history keeps the last 200 samples")
-    func defaultCapacity() {
+    func defaultCapacity() throws {
         var history = DurationHistory()
         for seconds in 0..<201 { history.record(Double(seconds)) }
         #expect(history.samples.count == 200)
-        #expect(abs((history.samples.first ?? -1) - 1) < 1e-12)
+        let oldest = try #require(history.samples.first)
+        #expect(abs(oldest - 1) < 1e-12)
     }
 
     @Test("a capacity below one keeps one sample")
