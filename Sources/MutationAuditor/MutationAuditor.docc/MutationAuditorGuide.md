@@ -39,9 +39,10 @@ else edited the tree during the run, a note says so.
 
 Not mutated: attributes, string literals, `#if` conditions, `#if DEBUG` code, enum raw values, macro arguments, and the
 arguments of `precondition`, `assert`, `fatalError`, `print` and logging calls. Floating-point literals are left alone
-in this release. Two sites are skipped and counted: a strict/non-strict comparison against zero inside a condition
-(at zero both forms almost always agree; every equivalent mutant the spike found had this shape), and an integer
-literal beside a bitwise operator.
+in this release. Three sites are skipped and counted: a strict/non-strict comparison against zero inside a condition
+(at zero both forms almost always agree; every equivalent mutant the spike found had this shape), a `+`/`-` swap whose
+right operand is `0` or a `*`/`/` swap whose right operand is `1` (the result cannot change), and an integer literal
+beside a bitwise operator.
 
 ### Reading a run
 

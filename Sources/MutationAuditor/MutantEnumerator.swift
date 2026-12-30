@@ -5,7 +5,7 @@ import SwiftSyntax
 public struct MutantEnumeration: Sendable, Equatable {
     /// The mutants, in source order.
     public let mutants: [Mutant]
-    /// Sites a rule declined, by rule name (`zero-guard`, `bitwise-literal`). Reported, never dropped in silence.
+    /// Sites a rule declined, by rule name (`zero-guard`, `identity-operand`, `bitwise-literal`). Reported, never dropped in silence.
     public let skipped: [String: Int]
 }
 
@@ -16,7 +16,7 @@ public struct MutantEnumeration: Sendable, Equatable {
 /// `os_log` and any `logger.` call. Floating-point literals are not mutated in this release (proposal §16, Q3).
 public enum MutantEnumerator {
     /// Bumped whenever an operator or skip rule changes, so stored results made under other rules are not reused.
-    public static let operatorSetVersion = 1
+    public static let operatorSetVersion = 2
 
     /// The mutants in `source`, which is the content of `file` (a package-relative path).
     public static func enumerate(source: String, file: String) -> MutantEnumeration {
@@ -104,6 +104,10 @@ public enum MutantEnumerator {
                 skipped["zero-guard", default: 0] += 1
                 return .skipChildren
             }
+            if op == .arithmetic, hasIdentityRightOperand(node, spelling: spelling) {
+                skipped["identity-operand", default: 0] += 1
+                return .skipChildren
+            }
             record(node.operator, op: op, original: spelling, replacement: partner)
             return .skipChildren
         }
@@ -147,6 +151,18 @@ public enum MutantEnumerator {
             let elements = Array(list)
             guard let index = elements.firstIndex(where: { Syntax($0).id == node.id }) else { return [] }
             return [index - 1, index + 1].filter { elements.indices.contains($0) }.map { Syntax(elements[$0]) }
+        }
+
+        /// `x + 0` → `x - 0` and `x * 1` → `x / 1` cannot change a result: the right operand is the identity of
+        /// both the operation and its swap. (On the left it is not: `0 - x` and `0 + x` differ.)
+        private func hasIdentityRightOperand(_ node: BinaryOperatorExprSyntax, spelling: String) -> Bool {
+            guard let list = Syntax(node).parent?.as(ExprListSyntax.self) else { return false }
+            let elements = Array(list)
+            guard let index = elements.firstIndex(where: { Syntax($0).id == Syntax(node).id }), index + 1 < elements.count
+            else { return false }
+            let right = elements[index + 1].trimmedDescription
+            let identities: Set<String> = spelling == "+" || spelling == "-" ? ["0", "0.0"] : ["1", "1.0"]
+            return identities.contains(right)
         }
 
         private func operatorText(_ node: Syntax) -> String {

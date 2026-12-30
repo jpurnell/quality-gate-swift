@@ -79,6 +79,27 @@ struct MutantEnumeratorTests {
         #expect(result.mutants.contains { $0.op == .negate })
     }
 
+    @Test("swapping an operation whose right operand is its identity is skipped and counted", arguments: [
+        "func f(a: Int, b: Int) -> Int { a + b + 0 }",
+        "func f(a: Int) -> Int { a - 0 }",
+        "func f(a: Int) -> Int { a * 1 }",
+        "func f(a: Double) -> Double { a / 1.0 }",
+    ])
+    func identityOperandSkipped(source: String) {
+        let result = mutants(source)
+        #expect(result.skipped["identity-operand"] == 1, "\(source)")
+        #expect(result.mutants.filter { $0.op == .arithmetic }.count == (source.contains("a + b") ? 1 : 0))
+    }
+
+    @Test("an identity on the left is not an identity for the swap, and is mutated", arguments: [
+        "func f(a: Int) -> Int { 0 - a }",
+        "func f(a: Int) -> Int { 1 / a }",
+    ])
+    func identityOnLeftKept(source: String) {
+        #expect(mutants(source).mutants.filter { $0.op == .arithmetic }.count == 1)
+        #expect(mutants(source).skipped["identity-operand"] == nil)
+    }
+
     @Test("a comparison against zero outside a condition is still mutated")
     func zeroOutsideConditionKept() {
         let result = mutants("func f(x: Int) -> Bool { x > 0 }")

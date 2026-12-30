@@ -8,7 +8,9 @@
   (`mutation.survived`) and every line no test executes (`mutation.uncovered`). A first pass runs every covered mutant;
   later passes reuse verdicts while the file, its tests, the operators and the toolchain are unchanged, and time a mutant
   out at the mean plus three standard deviations of recent ones, confirmed by one retry at twice that. A red, flaky or
-  empty baseline is *not analyzed*, never a score; a run that examined nothing is a warning, never a skip.
+  empty baseline is *not analyzed*, never a score; a run that examined nothing is a warning, never a skip. Two shapes
+  that cannot change behaviour are skipped and counted: a strict/non-strict swap against zero in a condition, and an
+  arithmetic swap whose right operand is its identity (`x + 0` → `x - 0`, `x * 1` → `x / 1`).
 - **Fix-commit replay.** `quality-gate mutation --regression A..B` runs each `fix:` commit's new or changed tests against
   its parent's source, where they must fail (`mutation.regression-not-reproduced` when they pass). Tests that do not
   compile together on the parent are tried one file at a time. `mutation.regression.onPush: true` makes the pre-push hook
