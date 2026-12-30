@@ -2,8 +2,9 @@
 
 ### Added
 
-- **`mutation`: tests must fail when the code is wrong.** An opt-in, advisory checker (`quality-gate mutation`,
-  `--check mutation`). It applies small faults one at a time to a scratch clone under `.build/gate-mutation/`, never to
+- **`mutation`: tests must fail when the code is wrong.** An advisory checker that runs only when named
+  (`quality-gate mutation`, `--check mutation`, or listed in `enabledCheckers`/`includedCheckers`): `--check all`,
+  profiles and `--full` never select it, so the pre-push hook and CI do not run it. It applies small faults one at a time to a scratch clone under `.build/gate-mutation/`, never to
   the working tree, runs the tests that exercise the file, and reports every fault no test noticed at its place
   (`mutation.survived`) and every line no test executes (`mutation.uncovered`). Each survivor recommends the test that
   would kill it — for `age >= 18` → `>`, "test `isAdult(_:)` with `age` = 18: there `>=` gives true and `>` gives
@@ -16,7 +17,7 @@
 - **Fix-commit replay.** `quality-gate mutation --regression A..B` runs each `fix:` commit's new or changed tests against
   its parent's source, where they must fail (`mutation.regression-not-reproduced` when they pass). Tests that do not
   compile together on the parent are tried one file at a time. `mutation.regression.onPush: true` makes the pre-push hook
-  do this for every pushed fix.
+  do this for every pushed fix, and run no mutants.
 - **Equivalent mutants are acknowledged, not suppressed** (ADR-003): `quality-gate mutation acknowledge <id> --reason
   "…"` records a justification bound to the file's digest in `.quality-gate-mutation-equivalents.json`. It expires when
   the file changes and is listed on every run.

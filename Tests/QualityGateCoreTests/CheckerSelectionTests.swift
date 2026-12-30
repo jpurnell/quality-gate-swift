@@ -104,6 +104,37 @@ struct CheckerSelectionTests {
         ).contains("doc-code"))
     }
 
+    @Test("mutation runs only when named: never through --check all, enabledCheckers: [all], a profile or --full")
+    func mutationOnRequestOnly() throws {
+        // It builds and tests the package once per mutant: minutes to hours. The pre-push hook and CI run
+        // `--check all`, so "opt-in" that `all` overrides would put it on every push in every repository.
+        let registry = ["build", "safety", "mutation", "doc-code"]
+        #expect(!CheckerSelection.resolve(
+            requested: ["all"], excluded: [], configuredEnabled: [], full: true, allIDs: registry).contains("mutation"))
+        #expect(!CheckerSelection.resolve(
+            requested: [], excluded: [], configuredEnabled: ["all"], full: false, allIDs: registry).contains("mutation"))
+        #expect(!CheckerSelection.resolve(
+            requested: [], excluded: [], configuredEnabled: [], full: true, allIDs: registry).contains("mutation"))
+        let profile = try CheckerSelection.select(
+            CheckerSelection.Request(profileBase: ["safety", "mutation"]), allIDs: registry)
+        #expect(profile.ids == ["safety"])
+
+        // Named — on the command line, alongside `all`, in a profile run, or in the configuration — it runs.
+        #expect(CheckerSelection.resolve(
+            requested: ["mutation"], excluded: [], configuredEnabled: [], full: false, allIDs: registry) == ["mutation"])
+        #expect(CheckerSelection.resolve(
+            requested: ["all", "mutation"], excluded: [], configuredEnabled: [], full: false, allIDs: registry)
+            == registry)
+        let namedInProfile = try CheckerSelection.select(
+            CheckerSelection.Request(requested: ["mutation"], profileBase: ["safety"]), allIDs: registry)
+        #expect(namedInProfile.ids == ["safety", "mutation"])
+        #expect(CheckerSelection.resolve(
+            requested: [], excluded: [], configuredEnabled: ["mutation"], full: false, allIDs: registry) == ["mutation"])
+        #expect(CheckerSelection.resolve(
+            requested: [], excluded: [], configuredEnabled: [], configuredIncluded: ["mutation"], full: false,
+            allIDs: registry).contains("mutation"))
+    }
+
     @Test("doc-run and doc-claims are opt-in on a stronger convention still")
     func upperRungsAreOptIn() {
         // Rung 2 requires an article to *run* as one program, top to bottom, without a trap.

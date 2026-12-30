@@ -154,6 +154,14 @@ public enum CheckerSelection {
     /// The sentinel that selects every registered checker.
     static let allSentinel = "all"
 
+    /// Checkers that run only when named — by `--check`, `enabledCheckers` or `includedCheckers` — and never through
+    /// `all`, a profile or `--full`.
+    ///
+    /// Opt-in alone is not enough for these: the pre-push hook and CI run `--check all`, so an opt-in checker that
+    /// `all` selects runs on every push in every repository. `mutation` builds and tests the package once per
+    /// mutant — minutes to hours — so it is run deliberately or not at all.
+    public static let onRequestOnly: Set<String> = ["mutation"]
+
     /// Resolves and validates a selection.
     ///
     /// A selection the gate cannot honour is an error, not a no-op. Before this, an id
@@ -269,12 +277,14 @@ public enum CheckerSelection {
             let base = Set(profileBase)
             let explicit = Set(requested.filter { $0 != allSentinel })
             return allIDs.filter {
-                (base.contains($0) || explicit.contains($0)) && !argumentExcluded.contains($0)
+                ((base.contains($0) && !onRequestOnly.contains($0)) || explicit.contains($0))
+                    && !argumentExcluded.contains($0)
             }
         }
 
         if requested.contains(allSentinel) {
-            return allIDs.filter { !excludeSet.contains($0) }
+            let named = Set(requested)
+            return allIDs.filter { !excludeSet.contains($0) && (!onRequestOnly.contains($0) || named.contains($0)) }
         } else if !requested.isEmpty {
             // Explicit ids run as requested, minus what `--exclude` named. A configured
             // exclusion does not apply: naming a checker is a request to see what it says.
@@ -290,7 +300,8 @@ public enum CheckerSelection {
             // reader correcting one invisible misconfiguration would land one step deeper
             // into the same failure, and the run would still print PASSED.
             if configuredEnabled.contains(allSentinel) {
-                return allIDs.filter { !excludeSet.contains($0) }
+                let named = Set(configuredEnabled + configuredIncluded)
+                return allIDs.filter { !excludeSet.contains($0) && (!onRequestOnly.contains($0) || named.contains($0)) }
             }
             let added = configuredIncluded.filter { !configuredEnabled.contains($0) }
             return (configuredEnabled + added).filter { !excludeSet.contains($0) }

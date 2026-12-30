@@ -20,6 +20,11 @@ quality-gate mutation --regression main..HEAD        # replay fix: commits again
 
 `quality-gate --check mutation` runs the same checker inside an ordinary gate run, on the configured scope.
 
+It runs **only when named**: `--check mutation`, `quality-gate mutation`, or `mutation` listed in `enabledCheckers` or
+`includedCheckers`. `--check all`, `enabledCheckers: [all]`, a `--profile` and `--full` never select it. The pre-push
+hook and CI run `--check all`, and a checker that builds and tests the package once per mutant has no place on every
+push.
+
 ### What it does to your tree
 
 Nothing. Every mutant is written to a clone under `.build/gate-mutation/clone`, re-synced from the working tree at the
@@ -103,7 +108,8 @@ A regression test should fail on the code it guards against. `--regression` take
 its new and changed tests on its parent's source, and runs only their suites. **reproduced** is the good outcome.
 **not-reproduced** is a warning at the test file: the test passes on the old code, so it does not show the bug.
 **unbuildable** means the test uses API the fix added; when several files changed, each is tried alone, so one that
-does compile is still checked. With `mutation.regression.onPush: true`, the pre-push hook replays every pushed fix.
+does compile is still checked. With `mutation.regression.onPush: true`, the pre-push hook replays every pushed fix —
+and only that: no mutants run at a push unless the run named `mutation`.
 
 ### Configuration
 

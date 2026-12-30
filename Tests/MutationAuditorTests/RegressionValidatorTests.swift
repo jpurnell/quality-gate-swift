@@ -1,4 +1,5 @@
 import Foundation
+import QualityGateCore
 import Testing
 @testable import MutationAuditor
 
@@ -47,3 +48,43 @@ struct RegressionValidatorTests {
         #expect(RegressionValidator.combine([.unbuildable, .unbuildable]) == .unbuildable)
     }
 }
+
+@Suite("MutationAuditor at a push boundary")
+struct PushBoundaryTests {
+
+    private func configuration(onPush: Bool) throws -> Configuration {
+        try Configuration.from(yaml: "mutation:\n  regression:\n    onPush: \(onPush)\n")
+    }
+
+    @Test("with regression.onPush, a push that did not name mutation gets the fix-commit replay and nothing else")
+    func addedForFixesOnly() throws {
+        let auditor = MutationAuditor.atPushBoundary(
+            selected: ["build", "safety"], configuration: try configuration(onPush: true), pushedRanges: ["origin/main..main"])
+        #expect(auditor?.target == .pushedFixes)
+    }
+
+    @Test("without regression.onPush, outside a push, with nothing pushed, or already named, nothing is added", arguments: [
+        (false, ["origin/main..main"] as [String]?, ["build"]),
+        (true, nil, ["build"]),
+        (true, [], ["build"]),
+        (true, ["origin/main..main"], ["build", "mutation"]),
+    ])
+    func notAdded(onPush: Bool, ranges: [String]?, selected: [String]) throws {
+        #expect(MutationAuditor.atPushBoundary(
+            selected: selected, configuration: try configuration(onPush: onPush), pushedRanges: ranges) == nil)
+    }
+
+    @Test("the fix-commit-only run builds and tests nothing for mutants")
+    func runsNoMutants() async throws {
+        let fixture = try EngineFixture(source: MutationEngineTests.isAdult)
+        defer { fixture.cleanUp() }
+        let shell = fixture.shell { _ in false }
+        let auditor = MutationAuditor(target: .pushedFixes, pushedRanges: ["origin/main..main"], shell: shell,
+                                      root: fixture.root.path)
+        let result = try await auditor.check(configuration: try configuration(onPush: true))
+        let swiftCalls = shell.calls.withLock { $0.filter { !$0.executable.hasSuffix("git") } }
+        #expect(swiftCalls.isEmpty)
+        #expect(!result.diagnostics.contains { $0.ruleId == "mutation.summary" })
+    }
+}
+

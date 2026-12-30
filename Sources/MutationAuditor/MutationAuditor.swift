@@ -40,6 +40,22 @@ public struct MutationAuditor: QualityChecker {
         case modules([String])
         /// Only replay the `fix:` commits in this range; no mutants.
         case regression(String)
+        /// At a push the run did not name `mutation` for: replay the pushed `fix:` commits
+        /// (`mutation.regression.onPush`); no mutants.
+        case pushedFixes
+    }
+
+    /// The auditor to add at a push boundary, or `nil`.
+    ///
+    /// `mutation` runs only when named (`CheckerSelection.onRequestOnly`), so the pre-push hook's `--check all` does
+    /// not select it. With `mutation.regression.onPush: true` the pushed fix commits are still replayed, by an
+    /// auditor that runs no mutants. A run that named `mutation` already does both.
+    public static func atPushBoundary(
+        selected: [String], configuration: Configuration, pushedRanges: [String]?
+    ) -> MutationAuditor? {
+        guard configuration.mutation.regressionOnPush, let ranges = pushedRanges, !ranges.isEmpty,
+              !selected.contains("mutation") else { return nil }
+        return MutationAuditor(target: .pushedFixes, pushedRanges: ranges)
     }
 
     let target: Target
@@ -85,8 +101,11 @@ public struct MutationAuditor: QualityChecker {
             }
         }
 
-        if case .regression = target {
+        switch target {
+        case .regression, .pushedFixes:
             return result(diagnostics, started: started)
+        default:
+            break
         }
 
         let scope = resolveScope(root: root, config: config)
@@ -129,7 +148,7 @@ public struct MutationAuditor: QualityChecker {
                 modules.contains { file.hasPrefix("Sources/\($0)/") }
             }
             name = "module"
-        case .configured, .regression:
+        case .configured, .regression, .pushedFixes:
             if config.scope == "all" {
                 candidates = SourceTree.files(root: root, shell: shell)
                 name = "all"

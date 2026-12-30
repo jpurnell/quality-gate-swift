@@ -514,8 +514,15 @@ struct QualityGateCLI: AsyncParsableCommand {
         // `consistency` alone is a legitimate invocation — it is not in `checkersToRun`, so
         // an empty sweep with it selected is a consistency-only run, not an empty one.
         let consistencySelected = effectiveCheckers.contains(ConsistencyChecker().id)
-        let checkersToRun = allCheckers.filter { checker in
+        var checkersToRun = allCheckers.filter { checker in
             effectiveCheckers.contains(checker.id) && checker.id != ConsistencyChecker().id
+        }
+        // `mutation` runs only when named, so the pre-push hook's `--check all` does not select it. A repository
+        // that asked for fix-commit replay at push (`mutation.regression.onPush`) still gets that — and only that.
+        if let pushReplay = MutationAuditor.atPushBoundary(
+            selected: effectiveCheckers, configuration: configuration,
+            pushedRanges: pushedRefs.map(MutationCommand.ranges(pushing:))) {
+            checkersToRun.append(pushReplay)
         }
 
         // Create reporter
