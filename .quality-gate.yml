@@ -9,8 +9,10 @@ excludePatterns:
 # statement about 1 target of 116 while the other 115 were never handed to DocC. Unset, every
 # target owning a .docc catalogue is checked.
 
-build:
-  solverExpressionTimeThreshold: 500
+# build.solverExpressionTimeThreshold is not set here (it was 500 until 2026-12-30). It caps each
+# expression's type-check time so generic arithmetic that would time out on a slower CI compiler
+# fails locally first. That is worth its cost in a generics-heavy package such as BusinessMath,
+# which opts in; this package's expressions are not of that kind.
 
 logging:
   projectType: cli

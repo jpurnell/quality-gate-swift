@@ -28,6 +28,13 @@
 
 ### Changed
 
+- **`swift test` compiles with the solver threshold whenever `build` does.** `build.solverExpressionTimeThreshold`
+  passed `-solver-expression-time-threshold` to the `build` checker only, so in a repository that set it every gate
+  run compiled the package twice — `build` with the flag, `test` without — each rebuilding what the other had just
+  made. Both now take the arguments from one place, `BuildCheckerConfig.compilerArguments`. The threshold stays
+  opt-in (unset, no flag is passed). This repository no longer opts in: the check earns its cost in generics-heavy
+  packages such as BusinessMath, not here.
+
 - **No function is over the cognitive-complexity threshold any more.** The complexity checker reported 201 functions
   above 15 (`complexity.cognitive-threshold`), from `QualityGateCLI.run` at 136 and `IndexStorePass.runRecordingMarkers`
   at 133 down. All 201 are now at or below 15 — split into phases, helpers, step functions and lookup tables — with

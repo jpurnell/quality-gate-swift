@@ -1844,6 +1844,17 @@ public struct BuildCheckerConfig: Sendable, Equatable {
     /// nil means no limit (compiler default).
     public var solverExpressionTimeThreshold: Int?
 
+    /// The compiler arguments the threshold adds, for every `swift build` and `swift test` the
+    /// gate runs: empty when ``solverExpressionTimeThreshold`` is `nil`.
+    ///
+    /// One source for both, because a flag that reaches `build` and not `test` is a full second
+    /// compile: SwiftPM treats the changed flags as a reason to rebuild every product in the
+    /// shared `.build`, and each checker then invalidates what the other just built.
+    public var compilerArguments: [String] {
+        guard let threshold = solverExpressionTimeThreshold else { return [] }
+        return ["-Xswiftc", "-Xfrontend", "-Xswiftc", "-solver-expression-time-threshold=\(threshold)"]
+    }
+
     /// Whether to compile the test target as well as the library, via `--build-tests`.
     ///
     /// Defaults to `true`, because the alternative is a blind spot rather than a

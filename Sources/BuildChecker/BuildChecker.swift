@@ -487,12 +487,8 @@ public struct BuildChecker: QualityChecker, Sendable {
             args.append("--build-tests")
         }
 
-        if let threshold = configuration.build.solverExpressionTimeThreshold {
-            args.append(contentsOf: [
-                "-Xswiftc", "-Xfrontend",
-                "-Xswiftc", "-solver-expression-time-threshold=\(threshold)"
-            ])
-        }
+        // Opt-in (`build.solverExpressionTimeThreshold`); `swift test` passes the same arguments.
+        args.append(contentsOf: configuration.build.compilerArguments)
 
         // The same traits every other build in the run uses. A trait left off here is code
         // this checker never compiles — SwiftKeychain's adapters were — and a trait set that

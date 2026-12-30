@@ -747,7 +747,10 @@ public struct TestRunner: QualityChecker, Sendable {
             // argument list and reach `swift test` only through this function. A stress run
             // without the suite's traits would rebuild the package without them and re-run
             // tests that were never in the suite it is checking.
-            arguments: ["test"] + arguments + PackageTraits.arguments(enabling: configuration.traits),
+            // The solver threshold likewise: `build` compiles with it when a repository opts in,
+            // and a `swift test` without it would recompile every product `build` just made.
+            arguments: ["test"] + arguments + configuration.build.compilerArguments
+                + PackageTraits.arguments(enabling: configuration.traits),
             directory: root,
             environment: Self.childEnvironment(from: ProcessInfo.processInfo.environment),
             budget: CheckerBudget.allowance(for: id, root: root, configuration: configuration)))
