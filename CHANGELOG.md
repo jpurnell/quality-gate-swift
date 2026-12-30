@@ -1,5 +1,26 @@
 ## [Unreleased]
 
+### Added
+
+- **`mutation`: tests must fail when the code is wrong.** An opt-in, advisory checker (`quality-gate mutation`,
+  `--check mutation`). It applies small faults one at a time to a scratch clone under `.build/gate-mutation/`, never to
+  the working tree, runs the tests that exercise the file, and reports every fault no test noticed at its place
+  (`mutation.survived`) and every line no test executes (`mutation.uncovered`). A first pass runs every covered mutant;
+  later passes reuse verdicts while the file, its tests, the operators and the toolchain are unchanged, and time a mutant
+  out at the mean plus three standard deviations of recent ones, confirmed by one retry at twice that. A red, flaky or
+  empty baseline is *not analyzed*, never a score; a run that examined nothing is a warning, never a skip.
+- **Fix-commit replay.** `quality-gate mutation --regression A..B` runs each `fix:` commit's new or changed tests against
+  its parent's source, where they must fail (`mutation.regression-not-reproduced` when they pass). Tests that do not
+  compile together on the parent are tried one file at a time. `mutation.regression.onPush: true` makes the pre-push hook
+  do this for every pushed fix.
+- **Equivalent mutants are acknowledged, not suppressed** (ADR-003): `quality-gate mutation acknowledge <id> --reason
+  "…"` records a justification bound to the file's digest in `.quality-gate-mutation-equivalents.json`. It expires when
+  the file changes and is listed on every run.
+- **`mutation:` in `.quality-gate.yml`**: `scope` (`changed` | `all`), optional `maxMutantsPerRun`, `maxMinutes` and
+  `targetMinutes` caps (a capped run is incomplete, which is a warning), `seed`, `exempt` (path and reason, listed on
+  every run) and `regression.onPush`. An unknown key is reported. Proposal: `project/plans/proposals/
+  TestsMustFailWhenCodeIsWrong.md`; the spike that shaped it: `project/plans/spikes/mutation-2026-12-29/REPORT.md`.
+
 ### Changed
 
 - **The companion repository is referenced as `project/`.** `project` is now a symlink to the sibling

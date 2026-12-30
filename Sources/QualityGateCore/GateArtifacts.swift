@@ -23,12 +23,15 @@ public enum GateArtifacts {
     /// Prefix of the symbol database beside an index store, and of its lock file.
     public static let indexDatabasePrefix = "quality-gate-indexdb-"
 
+    /// The mutation checker's scratch clones, result store, duration history and report.
+    public static let mutation = "gate-mutation"
+
     /// Whether an entry of this name under `.build` is the gate's own.
     ///
     /// - Parameter name: A single path component.
     /// - Returns: `true` when the gate writes it.
     public static func isGateWritten(_ name: String) -> Bool {
-        name == resultCache || name == legibility
+        name == resultCache || name == legibility || name == mutation
             || name.hasPrefix(durationPrefix) || name.hasPrefix(indexDatabasePrefix)
     }
 }

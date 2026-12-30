@@ -53,6 +53,7 @@ import DuplicationAuditor
 import KeychainSecretsChecker
 import PrivacyManifestChecker
 import CryptoAlgorithmChecker
+import MutationAuditor
 import ControlMapping
 import CorpusKit
 import IJSAggregator
@@ -73,7 +74,7 @@ struct QualityGateCLI: AsyncParsableCommand {
         commandName: "quality-gate",
         abstract: "Run automated quality checks on a Swift project.",
         version: "3.17.0",
-        subcommands: [Calibrate.self, TelemetryPush.self, GeneratePulse.self, GenerateNarrative.self, Dashboard.self, GenerateManifest.self, MigrateCorpusIdentity.self, ReindexCorpus.self, Doctor.self, BuildInfo.self, ConfigCommand.self, Orient.self, CICommand.self, Adopt.self, ImportSwiftLint.self, ReVerify.self, RelativizeBaseline.self, CorpusdToken.self, Compliance.self, StandardsWatchCommand.self, Clean.self, Release.self, AdvisoriesCommand.self, Soak.self, Disclosure.self]
+        subcommands: [Calibrate.self, TelemetryPush.self, GeneratePulse.self, GenerateNarrative.self, Dashboard.self, GenerateManifest.self, MigrateCorpusIdentity.self, ReindexCorpus.self, Doctor.self, BuildInfo.self, ConfigCommand.self, Orient.self, CICommand.self, Adopt.self, ImportSwiftLint.self, ReVerify.self, RelativizeBaseline.self, CorpusdToken.self, Compliance.self, StandardsWatchCommand.self, Clean.self, Release.self, AdvisoriesCommand.self, Soak.self, Disclosure.self, MutationCommand.self]
     )
 
     @Option(name: .shortAndLong, help: "Output format (terminal, json, sarif, xcode)")
@@ -222,6 +223,7 @@ struct QualityGateCLI: AsyncParsableCommand {
             SubmoduleAuditor(),
             DisclosureChecker(),
             ReleaseReadinessAuditor(pushedRefs: pushedRefs),
+            MutationAuditor(pushedRanges: pushedRefs.map(MutationCommand.ranges(pushing:))),
             FloatingPointSafetyAuditor(),
             FallbackAuditor(),
             StochasticDeterminismAuditor(),

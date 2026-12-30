@@ -143,6 +143,10 @@ struct ConfigurationExclusionsTests {
               allowedShortIdentifiers: [i, j, k, x, y, z, id, to, at, in, dx, dy, n]
             keychain-secrets:
               allowKeys: [theme]
+            mutation:
+              exempt:
+                - path: "Sources/*/Generated/*"
+                  reason: "Generated each build; tests cover the generator."
             consistency:
               exemptions: ["Generated/**"]
             """)
@@ -176,6 +180,7 @@ struct ConfigurationExclusionsTests {
             "legibility.exemptSymbols",
             "idiom.allowedShortIdentifiers",
             "keychain-secrets.allowKeys",
+            "mutation.exempt",
         ])
         let idiom = ConfigurationExclusions.active(in: config).first { $0.form == "idiom.allowedShortIdentifiers" }
         #expect(idiom?.entries == ["n"])

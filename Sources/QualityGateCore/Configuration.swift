@@ -2296,6 +2296,9 @@ public struct Configuration: Sendable, Codable, Equatable {
     /// `keychain-secrets` checker knobs — severity, allow-list, extra nouns.
     public var keychainSecrets: KeychainSecretsConfig
 
+    /// `mutation` checker knobs — scope, optional caps, exemptions, pre-push regression replay.
+    public var mutation: MutationConfig
+
     /// `privacy-manifest` checker knobs — app-target override, key strictness.
     public var privacyManifest: PrivacyManifestConfig
 
@@ -2388,6 +2391,7 @@ public struct Configuration: Sendable, Codable, Equatable {
         smells: SmellConfig = SmellConfig(),
         duplication: DuplicationConfig = DuplicationConfig(),
         keychainSecrets: KeychainSecretsConfig = KeychainSecretsConfig(),
+        mutation: MutationConfig = .default,
         privacyManifest: PrivacyManifestConfig = PrivacyManifestConfig(),
         designTokens: DesignTokensConfig = DesignTokensConfig(),
         docCode: DocCodeConfig = DocCodeConfig(),
@@ -2451,6 +2455,7 @@ public struct Configuration: Sendable, Codable, Equatable {
         self.smells = smells
         self.duplication = duplication
         self.keychainSecrets = keychainSecrets
+        self.mutation = mutation
         self.privacyManifest = privacyManifest
         self.designTokens = designTokens
         self.docCode = docCode
@@ -2641,6 +2646,7 @@ extension Configuration {
         case smells
         case duplication
         case keychainSecrets = "keychain-secrets"
+        case mutation
         case privacyManifest = "privacy-manifest"
         case designTokens
         case docCode = "doc-code"
@@ -2737,8 +2743,9 @@ extension Configuration {
         ijs = try container.decodeIfPresent(IJSConfig.self, forKey: .ijs) ?? .default
         // One property on Configuration; merged from the top level and every nested section that checks its own
         // keys, so a caller reads one optional rather than four. See UnknownConfigurationKeys.merge(_:).
+        mutation = try container.decodeIfPresent(MutationConfig.self, forKey: .mutation) ?? .default
         unknownKeys = UnknownConfigurationKeys.merge([
-            topLevelUnknownKeys, status.unknownKeys, consistency.unknownKeys, ijs.unknownKeys,
+            topLevelUnknownKeys, status.unknownKeys, consistency.unknownKeys, ijs.unknownKeys, mutation.unknownKeys,
         ])
         complexity = try container.decodeIfPresent(ComplexityAnalyzerConfig.self, forKey: .complexity) ?? .default
         legibility = try container.decodeIfPresent(LegibilityAnalyzerConfig.self, forKey: .legibility) ?? .default

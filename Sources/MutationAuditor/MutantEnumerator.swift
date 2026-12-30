@@ -1,0 +1,194 @@
+import SwiftParser
+import SwiftSyntax
+
+/// What one file yields: the mutants, and the count of sites each skip rule declined.
+public struct MutantEnumeration: Sendable, Equatable {
+    /// The mutants, in source order.
+    public let mutants: [Mutant]
+    /// Sites a rule declined, by rule name (`zero-guard`, `bitwise-literal`). Reported, never dropped in silence.
+    public let skipped: [String: Int]
+}
+
+/// Enumerates the logic profile's mutants in one Swift file.
+///
+/// Not mutated, by construction: attributes, string literals (interpolations included), `#if` conditions, `#if DEBUG`
+/// bodies, enum raw values, macro arguments, and the arguments of `precondition`, `assert`, `fatalError`, `print`,
+/// `os_log` and any `logger.` call. Floating-point literals are not mutated in this release (proposal §16, Q3).
+public enum MutantEnumerator {
+    /// Bumped whenever an operator or skip rule changes, so stored results made under other rules are not reused.
+    public static let operatorSetVersion = 1
+
+    /// The mutants in `source`, which is the content of `file` (a package-relative path).
+    public static func enumerate(source: String, file: String) -> MutantEnumeration {
+        let tree = Parser.parse(source: source)
+        let visitor = Visitor(file: file, converter: SourceLocationConverter(fileName: file, tree: tree))
+        visitor.walk(tree)
+        return MutantEnumeration(
+            mutants: visitor.found.sorted { ($0.utf8Offset, $0.op.rawValue) < ($1.utf8Offset, $1.op.rawValue) },
+            skipped: visitor.skipped)
+    }
+
+    static let binaryPartners: [String: (MutationOperator, String)] = [
+        "<": (.boundary, "<="), "<=": (.boundary, "<"), ">": (.boundary, ">="), ">=": (.boundary, ">"),
+        "==": (.equality, "!="), "!=": (.equality, "=="),
+        "+": (.arithmetic, "-"), "-": (.arithmetic, "+"), "*": (.arithmetic, "/"), "/": (.arithmetic, "*"),
+        "&&": (.logical, "||"), "||": (.logical, "&&"),
+    ]
+
+    static let bitwiseOperators: Set<String> = ["&", "|", "^", "<<", ">>", "&<<", "&>>", "~"]
+    static let silentCalls: Set<String> = ["precondition", "preconditionFailure", "assert", "assertionFailure",
+                                           "fatalError", "print", "debugPrint", "os_log", "NSLog"]
+
+    /// The integer value of a literal's spelling, or `nil` when it does not fit an `Int`.
+    static func integerValue(_ spelling: String) -> Int? {
+        let digits = spelling.replacingOccurrences(of: "_", with: "")
+        let prefixes: [(String, Int)] = [("0x", 16), ("0b", 2), ("0o", 8)]
+        for (prefix, radix) in prefixes where digits.hasPrefix(prefix) {
+            return Int(digits.dropFirst(2), radix: radix)
+        }
+        return Int(digits)
+    }
+
+    private final class Visitor: SyntaxVisitor {
+        let file: String
+        let converter: SourceLocationConverter
+        var found: [Mutant] = []
+        var skipped: [String: Int] = [:]
+        private var excluded: [Range<AbsolutePosition>] = []
+
+        init(file: String, converter: SourceLocationConverter) {
+            self.file = file
+            self.converter = converter
+            super.init(viewMode: .sourceAccurate)
+        }
+
+        // MARK: Exclusions
+
+        private func exclude(_ node: some SyntaxProtocol) -> SyntaxVisitorContinueKind {
+            excluded.append(node.position..<node.endPosition)
+            return .skipChildren
+        }
+
+        private func isExcluded(_ node: some SyntaxProtocol) -> Bool {
+            excluded.contains { $0.contains(node.position) }
+        }
+
+        override func visit(_ node: AttributeSyntax) -> SyntaxVisitorContinueKind { exclude(node) }
+        override func visit(_ node: StringLiteralExprSyntax) -> SyntaxVisitorContinueKind { exclude(node) }
+        override func visit(_ node: EnumCaseDeclSyntax) -> SyntaxVisitorContinueKind { exclude(node) }
+        override func visit(_ node: MacroExpansionExprSyntax) -> SyntaxVisitorContinueKind { exclude(node) }
+        override func visit(_ node: MacroExpansionDeclSyntax) -> SyntaxVisitorContinueKind { exclude(node) }
+
+        override func visit(_ node: IfConfigClauseSyntax) -> SyntaxVisitorContinueKind {
+            guard let condition = node.condition else { return .visitChildren }
+            if condition.trimmedDescription.contains("DEBUG") { return exclude(node) }
+            excluded.append(condition.position..<condition.endPosition)
+            return .visitChildren
+        }
+
+        override func visit(_ node: FunctionCallExprSyntax) -> SyntaxVisitorContinueKind {
+            let callee = node.calledExpression.trimmedDescription
+            if MutantEnumerator.silentCalls.contains(callee) || callee.lowercased().contains("logger.") {
+                return exclude(node)
+            }
+            return .visitChildren
+        }
+
+        // MARK: Operators
+
+        override func visit(_ node: BinaryOperatorExprSyntax) -> SyntaxVisitorContinueKind {
+            guard !isExcluded(node) else { return .skipChildren }
+            let spelling = node.operator.text
+            guard let (op, partner) = MutantEnumerator.binaryPartners[spelling] else { return .skipChildren }
+            if op == .boundary, isZeroGuard(node) {
+                skipped["zero-guard", default: 0] += 1
+                return .skipChildren
+            }
+            record(node.operator, op: op, original: spelling, replacement: partner)
+            return .skipChildren
+        }
+
+        override func visit(_ node: IntegerLiteralExprSyntax) -> SyntaxVisitorContinueKind {
+            guard !isExcluded(node) else { return .skipChildren }
+            if neighbours(of: Syntax(node)).contains(where: { MutantEnumerator.bitwiseOperators.contains(operatorText($0)) }) {
+                skipped["bitwise-literal", default: 0] += 1
+                return .skipChildren
+            }
+            let spelling = node.literal.text
+            guard let value = MutantEnumerator.integerValue(spelling) else { return .skipChildren }
+            let (next, overflow) = value.addingReportingOverflow(1)
+            guard !overflow else { return .skipChildren }
+            record(node.literal, op: .constant, original: spelling, replacement: String(next))
+            return .skipChildren
+        }
+
+        override func visit(_ node: ConditionElementSyntax) -> SyntaxVisitorContinueKind {
+            guard !isExcluded(node), case .expression(let expression) = node.condition else { return .visitChildren }
+            let text = expression.trimmedDescription
+            record(expression, op: .negate, original: text, replacement: "!(\(text))")
+            return .visitChildren
+        }
+
+        // MARK: Helpers
+
+        private func record(_ node: some SyntaxProtocol, op: MutationOperator, original: String, replacement: String) {
+            let start = node.positionAfterSkippingLeadingTrivia
+            let end = node.endPositionBeforeTrailingTrivia
+            let location = converter.location(for: start)
+            found.append(Mutant(
+                file: file, line: location.line, column: location.column, op: op, original: original,
+                replacement: replacement, utf8Offset: start.utf8Offset, utf8Length: end.utf8Offset - start.utf8Offset,
+                function: enclosingDeclaration(of: Syntax(node))))
+        }
+
+        /// The elements either side of `node` in its unfolded operator sequence.
+        private func neighbours(of node: Syntax) -> [Syntax] {
+            guard let list = node.parent?.as(ExprListSyntax.self) else { return [] }
+            let elements = Array(list)
+            guard let index = elements.firstIndex(where: { Syntax($0).id == node.id }) else { return [] }
+            return [index - 1, index + 1].filter { elements.indices.contains($0) }.map { Syntax(elements[$0]) }
+        }
+
+        private func operatorText(_ node: Syntax) -> String {
+            node.as(BinaryOperatorExprSyntax.self)?.operator.text ?? ""
+        }
+
+        /// A boundary comparison whose other operand is zero, inside an `if`/`guard`/`while` condition: at zero the
+        /// strict and non-strict forms almost always give the same result (every equivalent the spike found).
+        private func isZeroGuard(_ node: BinaryOperatorExprSyntax) -> Bool {
+            let zero = neighbours(of: Syntax(node)).contains { neighbour in
+                let text = neighbour.trimmedDescription
+                return text == "0" || text == "0.0" || text == ".zero"
+            }
+            guard zero else { return false }
+            var current = node.parent
+            while let parent = current {
+                if parent.is(ConditionElementSyntax.self) { return true }
+                if parent.is(CodeBlockSyntax.self) || parent.is(ClosureExprSyntax.self) { return false }
+                current = parent.parent
+            }
+            return false
+        }
+
+        private func enclosingDeclaration(of node: Syntax) -> String? {
+            var current = node.parent
+            while let parent = current {
+                if let function = parent.as(FunctionDeclSyntax.self) {
+                    return function.name.text + signatureLabels(function.signature.parameterClause.parameters)
+                }
+                if let initializer = parent.as(InitializerDeclSyntax.self) {
+                    return "init" + signatureLabels(initializer.signature.parameterClause.parameters)
+                }
+                if parent.is(SubscriptDeclSyntax.self) { return "subscript" }
+                if parent.is(DeinitializerDeclSyntax.self) { return "deinit" }
+                if let binding = parent.as(PatternBindingSyntax.self) { return binding.pattern.trimmedDescription }
+                current = parent.parent
+            }
+            return nil
+        }
+
+        private func signatureLabels(_ parameters: FunctionParameterListSyntax) -> String {
+            "(" + parameters.map { "\($0.firstName.text):" }.joined() + ")"
+        }
+    }
+}

@@ -51,6 +51,7 @@ public enum ConfigurationExclusions {
         "idiom.allowedShortIdentifiers",
         "keychainSecrets.allowKeys",
         "designTokens.exemptPackagePaths", "designTokens.exemptPaletteFiles", "designTokens.exemptTestPaths",
+        "mutation.exempt",
     ]
 
     /// Exclusion-shaped properties deliberately not reported, each with the reason.
@@ -270,6 +271,11 @@ public enum ConfigurationExclusions {
                 meaning: "design-token-drift does not read these test paths",
                 configured: configuration.designTokens.exemptTestPaths,
                 builtIn: defaults.designTokens.exemptTestPaths),
+            ListKey(
+                property: "mutation.exempt", form: "mutation.exempt",
+                meaning: "the mutation checker does not mutate these paths (each with its stated reason)",
+                configured: configuration.mutation.exempt.map { "\($0.path) — \($0.reason)" },
+                builtIn: defaults.mutation.exempt.map { "\($0.path) — \($0.reason)" }),
         ]
         for key in lists {
             let builtIn = Set(key.builtIn)
@@ -322,6 +328,7 @@ public enum ConfigurationExclusions {
         "mcpReadiness.excludePaths", "appIntentsReadiness.excludePaths", "legibility.exemptModules",
         "legibility.exemptSymbols", "idiom.allowedShortIdentifiers", "keychain-secrets.allowKeys",
         "designTokens.exemptPackagePaths", "designTokens.exemptPaletteFiles", "designTokens.exemptTestPaths",
+        "mutation.exempt",
     ]
 
     private static func ordered(_ exclusions: [ActiveExclusion]) -> [ActiveExclusion] {

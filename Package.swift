@@ -235,6 +235,10 @@ let package = Package(
             targets: ["CryptoAlgorithmChecker"]
         ),
         .library(
+            name: "MutationAuditor",
+            targets: ["MutationAuditor"]
+        ),
+        .library(
             name: "ControlMapping",
             targets: ["ControlMapping"]
         ),
@@ -1229,6 +1233,23 @@ let package = Package(
             name: "CryptoAlgorithmCheckerTests",
             dependencies: ["CryptoAlgorithmChecker", "QualityGateCore"]
         ),
+        // Tests must fail when the code is wrong: mutants in a scratch clone, and fix commits replayed
+        // against their parent. Proposal: project/plans/proposals/TestsMustFailWhenCodeIsWrong.md
+        .target(
+            name: "MutationAuditor",
+            dependencies: [
+                .product(name: "QualityGateLogging", package: "quality-gate-types"),
+                "QualityGateCore",
+                .product(name: "SwiftSyntax", package: "swift-syntax"),
+                .product(name: "SwiftParser", package: "swift-syntax"),
+                .product(name: "SwiftDeterminism", package: "SwiftDeterminism"),
+                .product(name: "Crypto", package: "swift-crypto"),
+            ]
+        ),
+        .testTarget(
+            name: "MutationAuditorTests",
+            dependencies: ["MutationAuditor", "QualityGateCore"]
+        ),
         .target(
             name: "ControlMapping",
             dependencies: [
@@ -1324,6 +1345,7 @@ let package = Package(
                 "KeychainSecretsChecker",
                 "PrivacyManifestChecker",
                 "CryptoAlgorithmChecker",
+                "MutationAuditor",
                 "ControlMapping",
                 "SafetyAuditor",
                 "BuildChecker",

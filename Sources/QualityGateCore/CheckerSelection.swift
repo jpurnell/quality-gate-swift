@@ -373,9 +373,11 @@ public enum CheckerSelection {
             // and the clock; the live comparison belongs in a scheduled job, not in every
             // pre-commit hook, where it would add a network round trip — and, offline, a
             // ten-second timeout — to every commit in every repository.
+            // `mutation` builds and tests the package once per mutant, in a scratch clone: minutes to hours, which
+            // has no place in a commit hook. It is run on request (`quality-gate mutation`, `--check mutation`).
             var optOut: Set<String> = [
                 "xcode-build", "doc-run", "doc-claims", "doc-comment-code", "doc-generated",
-                "dependency-advisory-drift",
+                "dependency-advisory-drift", "mutation",
             ]
             if request.full { optOut.remove("xcode-build") }
             optOut.subtract(configuredIncluded)

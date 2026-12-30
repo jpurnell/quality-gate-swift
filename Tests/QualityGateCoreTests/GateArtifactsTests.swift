@@ -14,6 +14,7 @@ struct GateArtifactsTests {
         "quality-gate-duration-doc-lint",
         "quality-gate-indexdb-out",
         "quality-gate-indexdb-out.lock",
+        "gate-mutation",
     ])
     func recognisesGateNames(name: String) {
         #expect(GateArtifacts.isGateWritten(name))

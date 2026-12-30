@@ -182,6 +182,18 @@ struct ControlMappingTests {
         #expect(ControlMappingResources.registryRuleIds().contains(ruleId))
     }
 
+    @Test("the registry lists every rule id the mutation checker emits", arguments: [
+        "mutation.coverage", "mutation.no-coverage", "mutation.survived", "mutation.uncovered",
+        "mutation.not-analyzed", "mutation.incomplete", "mutation.run-note", "mutation.summary",
+        "mutation.nothing-examined", "mutation.exempt", "mutation.equivalent", "mutation.equivalent-stale",
+        "mutation.equivalent-unjustified", "mutation.regression-reproduced", "mutation.regression-not-reproduced",
+        "mutation.regression-unbuildable", "mutation.regression-no-test", "mutation.regression-no-suite",
+        "mutation.regression-not-analyzed", "mutation.regression-summary",
+    ])
+    func registryListsMutationRules(ruleId: String) {
+        #expect(ControlMappingResources.registryRuleIds().contains(ruleId))
+    }
+
     @Test("the registry stays sorted and free of repeats, so a diff shows what was added")
     func registryIsSorted() throws {
         struct Registry: Decodable { let ruleIds: [String] }

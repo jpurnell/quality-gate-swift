@@ -215,8 +215,9 @@ struct ManifestParsingAgreementTests {
         // 130 from 2026-11-30: DisclosureAuditor and its test target.
         // 132 from 2026-12-08: CryptoAlgorithmChecker and its test target (the gate's own
         // doc-generated `scale` region says 132 targets, 66 source and 66 test).
-        #expect(map.targetCount == 132,
-                "Package.swift declares 132 targets (2026-12-08); parser found \(map.targetCount)")
+        // 134 from 2026-12-29: MutationAuditor and its test target.
+        #expect(map.targetCount == 134,
+                "Package.swift declares 134 targets (2026-12-29); parser found \(map.targetCount)")
     }
 
     /// The decoy case, on the real manifest: `.plugin(` appears twice, once as a product.
