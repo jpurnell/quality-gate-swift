@@ -71,13 +71,7 @@ public struct OverrideProcessor: Sendable {
         let processedDiagnostics = result.diagnostics.compactMap { diagnostic -> Diagnostic? in
             // Rule-based overrides first.
             if let ruleId = diagnostic.ruleId, let (key, override) = resolveOverride(for: ruleId) {
-                let target: Diagnostic.Severity?
-                switch override {
-                case .off: target = nil
-                case .error: target = .error
-                case .warning: target = .warning
-                case .info: target = .note
-                }
+                let target = Self.targetSeverity(for: override)
                 // Only a lowering is a suppression. Raising a rule's severity hides nothing.
                 if target.map({ $0 < diagnostic.severity }) ?? true {
                     let was = target == nil ? "" : " (was \(diagnostic.severity.rawValue))"
@@ -122,6 +116,16 @@ public struct OverrideProcessor: Sendable {
     }
 
     // MARK: - Private Helpers
+
+    /// The severity an override sets, or `nil` for `off`.
+    private static func targetSeverity(for override: SeverityOverride) -> Diagnostic.Severity? {
+        switch override {
+        case .off: nil
+        case .error: .error
+        case .warning: .warning
+        case .info: .note
+        }
+    }
 
     /// What makes two override records the same record.
     private struct RecordKey: Hashable {

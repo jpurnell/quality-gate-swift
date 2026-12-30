@@ -37,26 +37,43 @@ public enum StructuralRules {
         let bytes = Array(line.utf8)
         var found: [[Int]] = []
         var i = 0
-        func isDigit(_ b: UInt8) -> Bool { b >= 48 && b <= 57 }
         while i < bytes.count {
             guard isDigit(bytes[i]) else { i += 1; continue }
             // A run of digits and dots: the candidate token.
-            var j = i
-            while j < bytes.count, isDigit(bytes[j]) || (bytes[j] == 46 && j + 1 < bytes.count && isDigit(bytes[j + 1])) { j += 1 }
-            let token = bytes[i..<j]
+            let j = tokenEnd(bytes, from: i)
             // A token glued to a letter on its left is part of an identifier (`v10.0.0.1`, `abc10.1.2.3`).
-            let glued = i > 0 && (bytes[i - 1] >= 65 && bytes[i - 1] <= 90 || bytes[i - 1] >= 97 && bytes[i - 1] <= 122 || bytes[i - 1] == 95)
-            let parts = token.split(separator: 46, omittingEmptySubsequences: false)
-            if !glued, parts.count == 4 {
-                let values = parts.compactMap { part -> Int? in
-                    guard part.count <= 3 else { return nil }
-                    return Int(String(decoding: part, as: UTF8.self))
-                }
-                if values.count == 4, values.allSatisfy({ $0 <= 255 }) { found.append(values) }
-            }
+            if !isGluedToIdentifier(bytes, at: i), let values = dottedQuad(bytes[i..<j]) { found.append(values) }
             i = j
         }
         return found
+    }
+
+    private static func isDigit(_ b: UInt8) -> Bool { b >= 48 && b <= 57 }
+
+    /// The end of the run of digits and dots (each dot followed by a digit) that starts at `i`.
+    private static func tokenEnd(_ bytes: [UInt8], from i: Int) -> Int {
+        var j = i
+        while j < bytes.count, isDigit(bytes[j]) || (bytes[j] == 46 && j + 1 < bytes.count && isDigit(bytes[j + 1])) { j += 1 }
+        return j
+    }
+
+    /// Whether the byte before `i` is a letter or underscore.
+    private static func isGluedToIdentifier(_ bytes: [UInt8], at i: Int) -> Bool {
+        guard i > 0 else { return false }
+        let b = bytes[i - 1]
+        return b >= 65 && b <= 90 || b >= 97 && b <= 122 || b == 95
+    }
+
+    /// The four octets of a token, or `nil` when it is not a dotted quad of values up to 255.
+    private static func dottedQuad(_ token: ArraySlice<UInt8>) -> [Int]? {
+        let parts = token.split(separator: 46, omittingEmptySubsequences: false)
+        guard parts.count == 4 else { return nil }
+        let values = parts.compactMap { part -> Int? in
+            guard part.count <= 3 else { return nil }
+            return Int(String(decoding: part, as: UTF8.self))
+        }
+        guard values.count == 4, values.allSatisfy({ $0 <= 255 }) else { return nil }
+        return values
     }
 
     static func isPrivate(_ o: [Int]) -> Bool {
@@ -111,30 +128,35 @@ public enum StructuralRules {
         let bytes = Array(line.utf8)
         let needle = Array(".local".utf8)
         guard bytes.count >= needle.count + 1 else { return false }
-        func isLabel(_ b: UInt8) -> Bool {
-            (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 45 || b == 95
-        }
         var i = 1
         while i + needle.count <= bytes.count {
             defer { i += 1 }
             guard Array(bytes[i..<(i + needle.count)]) == needle else { continue }
-            // Label on the left.
-            var s = i
-            while s > 0, isLabel(bytes[s - 1]) { s -= 1 }
-            guard s < i else { continue }
-            let label = String(decoding: bytes[s..<i], as: UTF8.self)
-            if ["self", "Self", "$0", "it", "this"].contains(label) { continue }
-            // What follows.
-            let after = i + needle.count
-            if after < bytes.count {
-                let next = bytes[after]
-                let isLetterOrDigit = (next >= 48 && next <= 57) || (next >= 65 && next <= 90) || (next >= 97 && next <= 122) || next == 95
-                if isLetterOrDigit || next == 40 /* ( */ || next == 61 /* = */ { continue }
-                if next == 46, after + 1 < bytes.count, isLabel(bytes[after + 1]) { continue }
-            }
-            return true
+            if hasHostLabel(bytes, before: i), !isFollowedByCode(bytes, at: i + needle.count) { return true }
         }
         return false
+    }
+
+    private static func isLabel(_ b: UInt8) -> Bool {
+        (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 45 || b == 95
+    }
+
+    /// Whether a label that is not a `self`-like receiver ends at `i`.
+    private static func hasHostLabel(_ bytes: [UInt8], before i: Int) -> Bool {
+        var s = i
+        while s > 0, isLabel(bytes[s - 1]) { s -= 1 }
+        guard s < i else { return false }
+        let label = String(decoding: bytes[s..<i], as: UTF8.self)
+        return !["self", "Self", "$0", "it", "this"].contains(label)
+    }
+
+    /// Whether what follows `.local` at `after` makes it code: a letter or digit, `(`, `=` or a further `.member`.
+    private static func isFollowedByCode(_ bytes: [UInt8], at after: Int) -> Bool {
+        guard after < bytes.count else { return false }
+        let next = bytes[after]
+        let isLetterOrDigit = (next >= 48 && next <= 57) || (next >= 65 && next <= 90) || (next >= 97 && next <= 122) || next == 95
+        if isLetterOrDigit || next == 40 /* ( */ || next == 61 /* = */ { return true }
+        return next == 46 && after + 1 < bytes.count && isLabel(bytes[after + 1])
     }
 
     // MARK: committer / trailer
@@ -158,43 +180,58 @@ public enum StructuralRules {
     public static func strippingTrailers(from message: String, keys: Set<String>) -> (message: String, removed: Int) {
         guard !keys.isEmpty else { return (message, 0) }
         // Bytes, split on LF only: a CRLF line keeps its CR, so the message is rejoined exactly as it was read.
-        var lines = message.utf8.split(separator: 0x0A, omittingEmptySubsequences: false).map { Array($0) }
-        func isBlank(_ line: [UInt8]) -> Bool { line.allSatisfy { $0 == 0x20 || $0 == 0x09 || $0 == 0x0D } }
-        var end = lines.count
-        while end > 0, isBlank(lines[end - 1]) { end -= 1 }
-        var start = end
-        while start > 0, !isBlank(lines[start - 1]) { start -= 1 }
-        guard start > 0, start < end else { return (message, 0) }
-        var kept: [[UInt8]] = []
-        var removed = 0
-        var dropping = false
-        for line in lines[start..<end] {
-            if dropping, line.first == 0x20 || line.first == 0x09 { continue }
-            dropping = false
-            if let colon = line.firstIndex(of: 0x3A) {
-                let key = line[line.startIndex..<colon]
-                let valid = !key.isEmpty && key.allSatisfy { ($0 >= 0x30 && $0 <= 0x39) || ($0 >= 0x41 && $0 <= 0x5A) || ($0 >= 0x61 && $0 <= 0x7A) || $0 == 0x2D }
-                if valid, keys.contains(String(decoding: key, as: UTF8.self).lowercased()) {
-                    removed += 1
-                    dropping = true
-                    continue
-                }
-            }
-            kept.append(line)
-        }
+        let lines = message.utf8.split(separator: 0x0A, omittingEmptySubsequences: false).map { Array($0) }
+        guard let block = trailerBlock(lines) else { return (message, 0) }
+        let (kept, removed) = keptTrailers(lines[block], keys: keys)
         guard removed > 0 else { return (message, 0) }
-        let tail = Array(lines[end...])
-        var head = Array(lines[..<start])
+        let tail = Array(lines[block.upperBound...])
+        var head = Array(lines[..<block.lowerBound])
         if kept.isEmpty {
             while let last = head.last, isBlank(last) { head.removeLast() }
         }
-        lines = head + kept + tail
         var joined: [UInt8] = []
-        for (index, line) in lines.enumerated() {
+        for (index, line) in (head + kept + tail).enumerated() {
             if index > 0 { joined.append(0x0A) }
             joined.append(contentsOf: line)
         }
         return (String(decoding: joined, as: UTF8.self), removed)
+    }
+
+    private static func isBlank(_ line: [UInt8]) -> Bool { line.allSatisfy { $0 == 0x20 || $0 == 0x09 || $0 == 0x0D } }
+
+    /// The lines of the last paragraph, trailing blank lines ignored, or `nil` for a one-paragraph message.
+    private static func trailerBlock(_ lines: [[UInt8]]) -> Range<Int>? {
+        var end = lines.count
+        while end > 0, isBlank(lines[end - 1]) { end -= 1 }
+        var start = end
+        while start > 0, !isBlank(lines[start - 1]) { start -= 1 }
+        guard start > 0, start < end else { return nil }
+        return start..<end
+    }
+
+    /// The block's lines without forbidden trailers (and their folded continuation lines), and how many were removed.
+    private static func keptTrailers(_ block: ArraySlice<[UInt8]>, keys: Set<String>) -> (kept: [[UInt8]], removed: Int) {
+        var kept: [[UInt8]] = []
+        var removed = 0
+        var dropping = false
+        for line in block {
+            if dropping, line.first == 0x20 || line.first == 0x09 { continue }
+            dropping = isForbiddenTrailer(line, keys: keys)
+            if dropping {
+                removed += 1
+            } else {
+                kept.append(line)
+            }
+        }
+        return (kept, removed)
+    }
+
+    /// Whether a line is a `Key: value` trailer whose key is forbidden.
+    private static func isForbiddenTrailer(_ line: [UInt8], keys: Set<String>) -> Bool {
+        guard let colon = line.firstIndex(of: 0x3A) else { return false }
+        let key = line[line.startIndex..<colon]
+        let valid = !key.isEmpty && key.allSatisfy { ($0 >= 0x30 && $0 <= 0x39) || ($0 >= 0x41 && $0 <= 0x5A) || ($0 >= 0x61 && $0 <= 0x7A) || $0 == 0x2D }
+        return valid && keys.contains(String(decoding: key, as: UTF8.self).lowercased())
     }
 
     /// The keys of the trailers a commit message carries (its last paragraph's `Key: value` lines), lowercased.

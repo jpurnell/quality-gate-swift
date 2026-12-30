@@ -295,25 +295,8 @@ struct BitstreamReader {
                 globalAbbrevs[blockID, default: []].append(try readAbbrev(numOps: numOps))
 
             case Bitstream.AbbreviationID.unabbreviatedRecord:
-                let code = try cursor.readVBR(6)
-                let numOps = try cursor.readVBRCount(6)
-                var operands: [UInt64] = []
-                for _ in 0..<numOps {
-                    operands.append(try cursor.readVBR(6))
-                }
-
-                switch code {
-                case UInt64(Bitstream.BlockInfoCode.setBID.rawValue):
-                    guard operands.count == 1 else { throw Error.invalidBlockInfoRecord(recordID: code) }
-                    currentBlockID = operands.first
-                case UInt64(Bitstream.BlockInfoCode.blockName.rawValue):
-                    guard currentBlockID != nil else { throw Error.missingSETBID }
-                case UInt64(Bitstream.BlockInfoCode.setRecordName.rawValue):
-                    guard currentBlockID != nil else { throw Error.missingSETBID }
-                    guard !operands.isEmpty else { throw Error.invalidBlockInfoRecord(recordID: code) }
-                default:
-                    throw Error.invalidBlockInfoRecord(recordID: code)
-                }
+                let (code, operands) = try readUnabbreviatedRecord()
+                try Self.applyBlockInfoRecord(code: code, operands: operands, currentBlockID: &currentBlockID)
 
             case let abbrevID:
                 throw Error.noSuchAbbrev(blockID: 0, abbrevID: abbrevID)
@@ -355,13 +338,12 @@ struct BitstreamReader {
                     try readBlock(
                         id: blockID,
                         abbrevWidth: newAbbrevWidth,
-                        abbrevInfo: globalAbbrevs[blockID] ?? [],
+                        abbrevInfo: globalAbbreviations(for: blockID),
                         depth: depth + 1,
                         visitor: &visitor
                     )
                 } else {
-                    guard let byteCount = Int(exactly: blockLength) else { throw Error.vbrOverflow }
-                    try cursor.skip(bytes: byteCount)
+                    try skipBlock(lengthInBytes: blockLength)
                 }
 
             case Bitstream.AbbreviationID.defineAbbreviation:
@@ -369,25 +351,68 @@ struct BitstreamReader {
                 abbrevInfo.append(try readAbbrev(numOps: numOps))
 
             case Bitstream.AbbreviationID.unabbreviatedRecord:
-                let code = try cursor.readVBR(6)
-                let numOps = try cursor.readVBRCount(6)
-                var operands: [UInt64] = []
-                for _ in 0..<numOps {
-                    operands.append(try cursor.readVBR(6))
-                }
+                let (code, operands) = try readUnabbreviatedRecord()
                 try visitor.visit(record: BitcodeElement.Record(id: code, fields: operands, payload: .none))
 
             case let abbrevID:
-                let index = abbrevID - Bitstream.AbbreviationID.firstApplicationID
-                guard index < UInt64(abbrevInfo.count) else {
-                    throw Error.noSuchAbbrev(blockID: id, abbrevID: abbrevID)
-                }
-                try visitor.visit(record: try readAbbreviatedRecord(abbrevInfo[Int(index)]))
+                try visitor.visit(record: try readApplicationRecord(abbrevID, in: abbrevInfo, blockID: id))
             }
         }
 
         guard id == Self.fakeTopLevelBlockID else {
             throw Error.missingEndBlock(blockID: id)
         }
+    }
+
+    /// Reads an unabbreviated record's code and operands.
+    private mutating func readUnabbreviatedRecord() throws -> (code: UInt64, operands: [UInt64]) {
+        let code = try cursor.readVBR(6)
+        let numOps = try cursor.readVBRCount(6)
+        var operands: [UInt64] = []
+        for _ in 0..<numOps {
+            operands.append(try cursor.readVBR(6))
+        }
+        return (code, operands)
+    }
+
+    /// Applies one `BLOCKINFO` record: `SETBID` selects the block the following
+    /// abbreviations belong to; the name records are validated and otherwise ignored.
+    private static func applyBlockInfoRecord(
+        code: UInt64, operands: [UInt64], currentBlockID: inout UInt64?
+    ) throws {
+        switch code {
+        case UInt64(Bitstream.BlockInfoCode.setBID.rawValue):
+            guard operands.count == 1 else { throw Error.invalidBlockInfoRecord(recordID: code) }
+            currentBlockID = operands.first
+        case UInt64(Bitstream.BlockInfoCode.blockName.rawValue):
+            guard currentBlockID != nil else { throw Error.missingSETBID }
+        case UInt64(Bitstream.BlockInfoCode.setRecordName.rawValue):
+            guard currentBlockID != nil else { throw Error.missingSETBID }
+            guard !operands.isEmpty else { throw Error.invalidBlockInfoRecord(recordID: code) }
+        default:
+            throw Error.invalidBlockInfoRecord(recordID: code)
+        }
+    }
+
+    /// The abbreviations `BLOCKINFO` defined for `blockID`, if any.
+    private func globalAbbreviations(for blockID: UInt64) -> [Bitstream.Abbreviation] {
+        globalAbbrevs[blockID] ?? []
+    }
+
+    /// Skips a block the visitor declined, by its declared length.
+    private mutating func skipBlock(lengthInBytes blockLength: UInt64) throws {
+        guard let byteCount = Int(exactly: blockLength) else { throw Error.vbrOverflow }
+        try cursor.skip(bytes: byteCount)
+    }
+
+    /// Reads a record through the application abbreviation `abbrevID` of block `blockID`.
+    private mutating func readApplicationRecord(
+        _ abbrevID: UInt64, in abbrevInfo: [Bitstream.Abbreviation], blockID: UInt64
+    ) throws -> BitcodeElement.Record {
+        let index = abbrevID - Bitstream.AbbreviationID.firstApplicationID
+        guard index < UInt64(abbrevInfo.count) else {
+            throw Error.noSuchAbbrev(blockID: blockID, abbrevID: abbrevID)
+        }
+        return try readAbbreviatedRecord(abbrevInfo[Int(index)])
     }
 }

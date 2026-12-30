@@ -305,34 +305,54 @@ struct PatternParser {
         var kind = RegexStructure.GroupKind.capturing
         if current == "?" {
             index += 1
-            switch current {
-            case ":": index += 1; kind = .nonCapturing
-            case ">": index += 1; kind = .atomic
-            case "=", "!": index += 1; kind = .lookaround
-            case "#":
-                while let character = current, character != ")" { index += 1 }
-                guard current == ")" else { return nil }
-                index += 1
-                return []
-            case "<" where peek(1) == "=" || peek(1) == "!":
-                index += 2; kind = .lookaround
-            case "<", "P", "'":
-                guard skipGroupName() else { return nil }
-            default:
-                // Inline flags: `(?i)` is zero-width; `(?i:…)` is a non-capturing group.
-                while let character = current, character.isLetter || character == "-" { index += 1 }
-                if current == ")" {
-                    index += 1
-                    return [.anchor]
-                }
-                guard current == ":" else { return nil }
-                index += 1
-                kind = .nonCapturing
+            switch parseExtendedGroupPrefix() {
+            case .complete(let atoms): return atoms
+            case .group(let parsed): kind = parsed
             }
         }
         guard let alternatives = parseAlternatives(depth: depth + 1), current == ")" else { return nil }
         index += 1
         return [.group(RegexStructure.Group(kind: kind, alternatives: alternatives))]
+    }
+
+    /// What a `(?` opens: a group whose body follows, or a construct already consumed —
+    /// with its atoms, or `nil` when it is malformed.
+    private enum GroupPrefix {
+        case group(RegexStructure.GroupKind)
+        case complete([Atom]?)
+    }
+
+    /// Consumes what follows `(?`, up to the start of the group's body.
+    private mutating func parseExtendedGroupPrefix() -> GroupPrefix {
+        switch current {
+        case ":": index += 1; return .group(.nonCapturing)
+        case ">": index += 1; return .group(.atomic)
+        case "=", "!": index += 1; return .group(.lookaround)
+        case "#":
+            while let character = current, character != ")" { index += 1 }
+            guard current == ")" else { return .complete(nil) }
+            index += 1
+            return .complete([])
+        case "<" where peek(1) == "=" || peek(1) == "!":
+            index += 2; return .group(.lookaround)
+        case "<", "P", "'":
+            guard skipGroupName() else { return .complete(nil) }
+            return .group(.capturing)
+        default:
+            return parseInlineFlags()
+        }
+    }
+
+    /// Inline flags: `(?i)` is zero-width; `(?i:…)` is a non-capturing group.
+    private mutating func parseInlineFlags() -> GroupPrefix {
+        while let character = current, character.isLetter || character == "-" { index += 1 }
+        if current == ")" {
+            index += 1
+            return .complete([.anchor])
+        }
+        guard current == ":" else { return .complete(nil) }
+        index += 1
+        return .group(.nonCapturing)
     }
 
     private mutating func skipGroupName() -> Bool {

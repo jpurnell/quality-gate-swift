@@ -142,6 +142,28 @@ public enum SwiftLintImporter {
         return translated
     }
 
+    /// The `customRules:` section for the translated rules, with its path-filter caveat.
+    private static func customRuleLines(_ translated: [CustomRuleConfig]) -> [String] {
+        var lines = ["customRules:"]
+        for rule in translated {
+            lines.append("  - id: \(rule.id)")
+            lines.append("    pattern: '\(rule.pattern.replacingOccurrences(of: "'", with: "''"))'")
+            lines.append("    message: \"\(rule.message)\"")
+            lines.append("    severity: \(rule.severity.rawValue)")
+            if !rule.include.isEmpty {
+                lines.append("    include:")
+                lines.append(contentsOf: rule.include.map { "      - \"\($0)\"" })
+            }
+            if !rule.exclude.isEmpty {
+                lines.append("    exclude:")
+                lines.append(contentsOf: rule.exclude.map { "      - \"\($0)\"" })
+            }
+        }
+        lines.append("# Note: SwiftLint included/excluded path regexes carry over verbatim;")
+        lines.append("# quality-gate custom rules match them as globs/prefixes — review path filters.")
+        return lines
+    }
+
     // MARK: - Fragment rendering
 
     /// Renders the ready-to-paste `.quality-gate.yml` fragment, unmapped
@@ -173,23 +195,7 @@ public enum SwiftLintImporter {
         }
 
         if !translated.isEmpty {
-            lines.append("customRules:")
-            for rule in translated {
-                lines.append("  - id: \(rule.id)")
-                lines.append("    pattern: '\(rule.pattern.replacingOccurrences(of: "'", with: "''"))'")
-                lines.append("    message: \"\(rule.message)\"")
-                lines.append("    severity: \(rule.severity.rawValue)")
-                if !rule.include.isEmpty {
-                    lines.append("    include:")
-                    lines.append(contentsOf: rule.include.map { "      - \"\($0)\"" })
-                }
-                if !rule.exclude.isEmpty {
-                    lines.append("    exclude:")
-                    lines.append(contentsOf: rule.exclude.map { "      - \"\($0)\"" })
-                }
-            }
-            lines.append("# Note: SwiftLint included/excluded path regexes carry over verbatim;")
-            lines.append("# quality-gate custom rules match them as globs/prefixes — review path filters.")
+            lines.append(contentsOf: customRuleLines(translated))
         }
 
         if !unmapped.isEmpty {

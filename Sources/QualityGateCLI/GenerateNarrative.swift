@@ -52,13 +52,7 @@ struct GenerateNarrative: AsyncParsableCommand {
     var verbose: Bool = false
 
     func run() async throws {
-        var configuration: Configuration
-        do {
-            configuration = try Configuration.load(from: config)
-        } catch {
-            Self.logger.warning("Failed to load configuration from \(config, privacy: .public): \(error.localizedDescription, privacy: .public)")
-            configuration = Configuration()
-        }
+        let configuration = loadConfiguration()
 
         let effectivePath = try ConfiguredCorpus.path(
             flag: corpusPath, configuration: configuration, tag: "ijs")
@@ -70,47 +64,18 @@ struct GenerateNarrative: AsyncParsableCommand {
         let reader = CorpusReader(corpusPath: effectivePath)
         let allLabels = reader.listAvailableLabels()
 
-        let targetLabel: String
-        if let specified = label {
-            targetLabel = specified
-        } else {
-            guard let latest = allLabels.last else {
-                print("[ijs] Error: No pulses found in corpus")
-                throw ExitCode(1)
-            }
-            targetLabel = latest
-        }
+        let targetLabel = try resolveTargetLabel(among: allLabels)
 
         guard let pulse = reader.loadPulse(label: targetLabel) else {
             print("[ijs] Error: Could not load pulse for label '\(targetLabel)'")
             throw ExitCode(1)
         }
 
-        var previousPulse: InstitutionalPulse?
-        if let idx = allLabels.firstIndex(of: targetLabel), idx > 0 {
-            previousPulse = reader.loadPulse(label: allLabels[idx - 1])
-        }
-
-        if verbose {
-            print("[ijs] Target pulse: \(targetLabel)")
-            if let prev = previousPulse {
-                print("[ijs] Previous pulse: \(prev.label ?? prev.weekLabel)")
-            }
-        }
+        let previousPulse = loadPreviousPulse(before: targetLabel, among: allLabels, reader: reader)
 
         // Load per-project work-logs so the narrative can attribute metric
         // movements to the work that produced them. Best-effort per project.
-        let workTransport = DirectCorpusTransport()
-        var workLogsByProject: [String: [WorkEvent]] = [:]
-        for project in pulse.projects {
-            let projectCorpus = CorpusPath(basePath: effectivePath, projectID: project)
-            do {
-                let events = try await workTransport.readWorkLog(from: projectCorpus)
-                if !events.isEmpty { workLogsByProject[project] = events }
-            } catch {
-                Self.logger.warning("Skipping work-log for \(project, privacy: .public): \(error.localizedDescription, privacy: .public)")
-            }
-        }
+        let workLogsByProject = await Self.loadWorkLogs(for: pulse.projects, corpusPath: effectivePath)
 
         let input = NarrativeInput(pulse: pulse, previousPulse: previousPulse, workLogsByProject: workLogsByProject)
 
@@ -169,17 +134,84 @@ struct GenerateNarrative: AsyncParsableCommand {
         // Per-project narratives, as a rule: generated on-device (free, local) for
         // every project. Skipped silently when the on-device model is unavailable.
         if perProject, let onDevice, onDevice.isAvailable {
-            let fm = FoundationModelsNarrativeProvider(generator: onDevice)
-            do {
-                let leaves = try await fm.mapProjects(input)
-                let written = try persistence.writePerProject(leaves, pulseDir: narrativeDir)
-                print("[ijs] Wrote \(written.count) per-project narratives to \(narrativeDir)/projects/") // logging: CLI user-facing
-            } catch {
-                Self.logger.warning("Per-project narratives skipped: \(error.localizedDescription, privacy: .public)")
-                print("[ijs] Per-project narratives skipped (\(error.localizedDescription))") // logging: CLI user-facing
-            }
+            await Self.writePerProjectNarratives(
+                input, generator: onDevice, persistence: persistence, narrativeDir: narrativeDir)
         } else if perProject, verbose {
             print("[ijs] Per-project narratives skipped: on-device model unavailable")
+        }
+    }
+
+    // MARK: - Run phases
+
+    /// The configuration at `--config`, or the defaults (logged) when it cannot be read.
+    private func loadConfiguration() -> Configuration {
+        do {
+            return try Configuration.load(from: config)
+        } catch {
+            Self.logger.warning("Failed to load configuration from \(config, privacy: .public): \(error.localizedDescription, privacy: .public)")
+            return Configuration()
+        }
+    }
+
+    /// `--label` when given, otherwise the latest pulse in the corpus.
+    private func resolveTargetLabel(among allLabels: [String]) throws -> String {
+        if let specified = label {
+            return specified
+        }
+        guard let latest = allLabels.last else {
+            print("[ijs] Error: No pulses found in corpus")
+            throw ExitCode(1)
+        }
+        return latest
+    }
+
+    /// The pulse before `targetLabel`, if there is one; reports both under `--verbose`.
+    private func loadPreviousPulse(
+        before targetLabel: String, among allLabels: [String], reader: CorpusReader
+    ) -> InstitutionalPulse? {
+        var previousPulse: InstitutionalPulse?
+        if let idx = allLabels.firstIndex(of: targetLabel), idx > 0 {
+            previousPulse = reader.loadPulse(label: allLabels[idx - 1])
+        }
+
+        if verbose {
+            print("[ijs] Target pulse: \(targetLabel)")
+            if let prev = previousPulse {
+                print("[ijs] Previous pulse: \(prev.label ?? prev.weekLabel)")
+            }
+        }
+        return previousPulse
+    }
+
+    /// Each project's non-empty work-log; a project whose log cannot be read is skipped (logged).
+    private static func loadWorkLogs(for projects: [String], corpusPath: String) async -> [String: [WorkEvent]] {
+        let workTransport = DirectCorpusTransport()
+        var workLogsByProject: [String: [WorkEvent]] = [:]
+        for project in projects {
+            let projectCorpus = CorpusPath(basePath: corpusPath, projectID: project)
+            do {
+                let events = try await workTransport.readWorkLog(from: projectCorpus)
+                if !events.isEmpty { workLogsByProject[project] = events }
+            } catch {
+                Self.logger.warning("Skipping work-log for \(project, privacy: .public): \(error.localizedDescription, privacy: .public)")
+            }
+        }
+        return workLogsByProject
+    }
+
+    /// Generates and writes one narrative per project on-device. A failure is reported, never thrown.
+    private static func writePerProjectNarratives(
+        _ input: NarrativeInput, generator onDevice: any OnDeviceNarrativeGenerator,
+        persistence: NarrativePersistence, narrativeDir: String
+    ) async {
+        let fm = FoundationModelsNarrativeProvider(generator: onDevice)
+        do {
+            let leaves = try await fm.mapProjects(input)
+            let written = try persistence.writePerProject(leaves, pulseDir: narrativeDir)
+            print("[ijs] Wrote \(written.count) per-project narratives to \(narrativeDir)/projects/") // logging: CLI user-facing
+        } catch {
+            Self.logger.warning("Per-project narratives skipped: \(error.localizedDescription, privacy: .public)")
+            print("[ijs] Per-project narratives skipped (\(error.localizedDescription))") // logging: CLI user-facing
         }
     }
 

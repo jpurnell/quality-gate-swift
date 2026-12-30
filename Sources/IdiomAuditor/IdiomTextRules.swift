@@ -29,93 +29,129 @@ enum IdiomTextRules {
         var lines = source.lines
         if lines.last == "" { lines.removeLast() } // final newline produces a phantom empty component
 
-        if lines.count > config.maxFileLength {
-            findings.append(IdiomFinding(
-                ruleId: "idiom.file-length",
-                message: "File spans \(lines.count) lines (max \(config.maxFileLength)) — consider splitting it.",
-                lineNumber: config.maxFileLength + 1,
-                columnNumber: 1,
-                suggestedFix: nil,
-                // The lines *past* the limit are what the rule objects to. Spanning the whole
-                // file would make a long file read as almost entirely flagged to anything
-                // counting flagged lines, while the lines within the limit are not the defect.
-                endLine: lines.count
-            ))
+        if let finding = fileLengthFinding(lineCount: lines.count, config: config) {
+            findings.append(finding)
         }
 
+        var blankRuns = BlankRunTracker(limit: config.maxConsecutiveBlankLines)
+        for (index, line) in lines.enumerated() {
+            let lineNumber = index + 1
+
+            findings.append(contentsOf: lineFindings(line, lineNumber: lineNumber, config: config))
+
+            let isBlank = line.trimmingCharacters(in: .whitespaces).isEmpty
+            if let region = blankRuns.observe(isBlank: isBlank, lineNumber: lineNumber) {
+                findings.append(verticalWhitespaceFinding(
+                    start: region.start, end: region.end, config: config))
+            }
+        }
+
+        // A blank run that reaches the end of the file never sees a non-blank line to close it.
+        if let start = blankRuns.excessBlankStart {
+            findings.append(verticalWhitespaceFinding(
+                start: start, end: max(start, lines.count), config: config))
+        }
+
+        if let finding = trailingNewlineFinding(source: source, lineCount: lines.count) {
+            findings.append(finding)
+        }
+
+        return findings
+    }
+
+    /// Tracks consecutive blank lines and reports each run that passed the limit once it closes.
+    private struct BlankRunTracker {
+        let limit: Int
         var blankRun = 0
         // Set when a run passes the limit, cleared when the run ends. The finding is emitted at
         // the end rather than at the threshold, because the region it covers is the whole excess
         // run and its extent is not known until the run closes.
         var excessBlankStart: Int?
-        for (index, line) in lines.enumerated() {
-            let lineNumber = index + 1
 
-            if line.count > config.maxLineLength, !isURLOnly(line) {
-                findings.append(IdiomFinding(
-                    ruleId: "idiom.line-length",
-                    message: "Line is \(line.count) characters (max \(config.maxLineLength)).",
-                    lineNumber: lineNumber,
-                    columnNumber: config.maxLineLength + 1,
-                    suggestedFix: nil,
-                    endLine: lineNumber
-                ))
-            }
+        init(limit: Int) { self.limit = limit }
 
-            if let last = line.last, last == " " || last == "\t" {
-                let trimmed = trimTrailingWhitespace(line)
-                findings.append(IdiomFinding(
-                    ruleId: "idiom.trailing-whitespace",
-                    message: "Line has trailing whitespace.",
-                    lineNumber: lineNumber,
-                    columnNumber: trimmed.count + 1,
-                    suggestedFix: trimmed,
-                    endLine: lineNumber
-                ))
-            }
-
-            if line.trimmingCharacters(in: .whitespaces).isEmpty {
+        /// Feeds one line; returns the excess region of a run this non-blank line closes.
+        mutating func observe(isBlank: Bool, lineNumber: Int) -> (start: Int, end: Int)? {
+            if isBlank {
                 blankRun += 1
-                if blankRun == config.maxConsecutiveBlankLines + 1 {
+                if blankRun == limit + 1 {
                     excessBlankStart = lineNumber
                 }
-            } else {
-                if let start = excessBlankStart {
-                    findings.append(verticalWhitespaceFinding(
-                        start: start, end: lineNumber - 1, config: config))
-                    excessBlankStart = nil
-                }
-                blankRun = 0
+                return nil
             }
+            blankRun = 0
+            guard let start = excessBlankStart else { return nil }
+            excessBlankStart = nil
+            return (start, lineNumber - 1)
         }
+    }
 
-        // A blank run that reaches the end of the file never sees a non-blank line to close it.
-        if let start = excessBlankStart {
-            findings.append(verticalWhitespaceFinding(
-                start: start, end: max(start, lines.count), config: config))
-        }
+    /// An `idiom.file-length` finding spanning the lines past the limit, if there are any.
+    private static func fileLengthFinding(lineCount: Int, config: IdiomConfig) -> IdiomFinding? {
+        guard lineCount > config.maxFileLength else { return nil }
+        return IdiomFinding(
+            ruleId: "idiom.file-length",
+            message: "File spans \(lineCount) lines (max \(config.maxFileLength)) — consider splitting it.",
+            lineNumber: config.maxFileLength + 1,
+            columnNumber: 1,
+            suggestedFix: nil,
+            // The lines *past* the limit are what the rule objects to. Spanning the whole
+            // file would make a long file read as almost entirely flagged to anything
+            // counting flagged lines, while the lines within the limit are not the defect.
+            endLine: lineCount
+        )
+    }
 
-        if !source.hasSuffix("\n") {
+    /// The line-length and trailing-whitespace findings for one line.
+    private static func lineFindings(_ line: String, lineNumber: Int, config: IdiomConfig) -> [IdiomFinding] {
+        var findings: [IdiomFinding] = []
+        if line.count > config.maxLineLength, !isURLOnly(line) {
             findings.append(IdiomFinding(
+                ruleId: "idiom.line-length",
+                message: "Line is \(line.count) characters (max \(config.maxLineLength)).",
+                lineNumber: lineNumber,
+                columnNumber: config.maxLineLength + 1,
+                suggestedFix: nil,
+                endLine: lineNumber
+            ))
+        }
+
+        if let last = line.last, last == " " || last == "\t" {
+            let trimmed = trimTrailingWhitespace(line)
+            findings.append(IdiomFinding(
+                ruleId: "idiom.trailing-whitespace",
+                message: "Line has trailing whitespace.",
+                lineNumber: lineNumber,
+                columnNumber: trimmed.count + 1,
+                suggestedFix: trimmed,
+                endLine: lineNumber
+            ))
+        }
+        return findings
+    }
+
+    /// An `idiom.trailing-newline` finding when the file ends with no newline or with more than one.
+    private static func trailingNewlineFinding(source: String, lineCount: Int) -> IdiomFinding? {
+        if !source.hasSuffix("\n") {
+            return IdiomFinding(
                 ruleId: "idiom.trailing-newline",
                 message: "File must end with exactly one trailing newline (none found).",
-                lineNumber: max(1, lines.count),
+                lineNumber: max(1, lineCount),
                 columnNumber: nil,
                 suggestedFix: "\n",
-                endLine: max(1, lines.count)
-            ))
+                endLine: max(1, lineCount)
+            )
         } else if source.hasSuffix("\n\n") {
-            findings.append(IdiomFinding(
+            return IdiomFinding(
                 ruleId: "idiom.trailing-newline",
                 message: "File must end with exactly one trailing newline (multiple found).",
-                lineNumber: max(1, lines.count),
+                lineNumber: max(1, lineCount),
                 columnNumber: nil,
                 suggestedFix: "\n",
-                endLine: max(1, lines.count)
-            ))
+                endLine: max(1, lineCount)
+            )
         }
-
-        return findings
+        return nil
     }
 
     /// One `idiom.vertical-whitespace` finding covering an entire excess blank run.

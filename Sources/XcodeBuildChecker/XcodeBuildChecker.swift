@@ -415,60 +415,11 @@ public struct XcodeBuildChecker: QualityChecker, Sendable {
         var anyBuildFailed = false
 
         for destination in destinations {
-            var args = ["build"]
-            args.append(contentsOf: projectArgs)
-            args.append(contentsOf: ["-scheme", scheme])
-            args.append(contentsOf: ["-destination", destination])
-            args.append("-quiet")
-            // Opt-in, and off by default on purpose: skipping validation means the build
-            // executes a package's plugin code without the trust check Xcode would
-            // otherwise insist on interactively. A gate cannot answer that prompt, so a
-            // project depending on such a package fails with `exit code 1 but produced no
-            // further output` until its own config says it accepts the trade.
-            if config.skipPluginValidation {
-                args.append(contentsOf: ["-skipPackagePluginValidation", "-skipMacroValidation"])
-            }
-
-            let launch = try xcodebuild(
-                args, in: configuration.resolvedProjectRoot.path, budget: budget)
-            let result = launch.output
-
-            let combinedOutput = result.stdout + "\n" + result.stderr
-            let diagnostics = BuildChecker.parseBuildOutput(combinedOutput)
-
-            let label = destinationLabel(destination)
-            let tagged = diagnostics.map { diag in
-                Diagnostic(
-                    severity: diag.severity,
-                    message: "[\(label)] \(diag.message)",
-                    filePath: diag.filePath,
-                    lineNumber: diag.lineNumber,
-                    columnNumber: diag.columnNumber,
-                    ruleId: "xcode-compiler"
-                )
-            }
-
-            allDiagnostics.append(contentsOf: tagged)
-
-            if launch.run.expired {
-                // Asked before the exit code is read as a build failure: a build that was
-                // stopped has not failed to compile, and "exited 124 … matched no diagnostic"
-                // sends the reader looking for an error that is not there.
-                anyBuildFailed = true
-                allDiagnostics.append(launch.run.expiryDiagnostic())
-            } else if Self.buildFailed(exitCode: result.exitCode, diagnostics: diagnostics) {
-                anyBuildFailed = true
-                // A failure the parser could not explain still has to be visible. Without
-                // this the run reports a failing build with no diagnostics attached, which
-                // reads exactly like a clean one.
-                if !diagnostics.contains(where: { $0.severity == .error }) {
-                    allDiagnostics.append(Self.unexplainedFailureDiagnostic(
-                        exitCode: result.exitCode,
-                        destination: destination,
-                        output: combinedOutput
-                    ))
-                }
-            }
+            let outcome = try buildForDestination(
+                destination, projectArgs: projectArgs, scheme: scheme, config: config,
+                root: configuration.resolvedProjectRoot.path, budget: budget)
+            allDiagnostics.append(contentsOf: outcome.diagnostics)
+            if outcome.failed { anyBuildFailed = true }
         }
 
         let verdict = Self.verdict(
@@ -484,6 +435,77 @@ public struct XcodeBuildChecker: QualityChecker, Sendable {
             diagnostics: verdict.diagnostics,
             duration: duration
         )
+    }
+
+    /// Builds `scheme` for one destination.
+    ///
+    /// - Returns: The destination's diagnostics, tagged with its label, and whether its build
+    ///   failed or was stopped at its budget.
+    private func buildForDestination(
+        _ destination: String,
+        projectArgs: [String],
+        scheme: String,
+        config: XcodeBuildCheckerConfig,
+        root: String,
+        budget: CheckerBudget.Allowance
+    ) throws -> (diagnostics: [Diagnostic], failed: Bool) {
+        var collected: [Diagnostic] = []
+        var failed = false
+        var args = ["build"]
+        args.append(contentsOf: projectArgs)
+        args.append(contentsOf: ["-scheme", scheme])
+        args.append(contentsOf: ["-destination", destination])
+        args.append("-quiet")
+        // Opt-in, and off by default on purpose: skipping validation means the build
+        // executes a package's plugin code without the trust check Xcode would
+        // otherwise insist on interactively. A gate cannot answer that prompt, so a
+        // project depending on such a package fails with `exit code 1 but produced no
+        // further output` until its own config says it accepts the trade.
+        if config.skipPluginValidation {
+            args.append(contentsOf: ["-skipPackagePluginValidation", "-skipMacroValidation"])
+        }
+
+        let launch = try xcodebuild(
+            args, in: root, budget: budget)
+        let result = launch.output
+
+        let combinedOutput = result.stdout + "\n" + result.stderr
+        let diagnostics = BuildChecker.parseBuildOutput(combinedOutput)
+
+        let label = destinationLabel(destination)
+        let tagged = diagnostics.map { diag in
+            Diagnostic(
+                severity: diag.severity,
+                message: "[\(label)] \(diag.message)",
+                filePath: diag.filePath,
+                lineNumber: diag.lineNumber,
+                columnNumber: diag.columnNumber,
+                ruleId: "xcode-compiler"
+            )
+        }
+
+        collected.append(contentsOf: tagged)
+
+        if launch.run.expired {
+            // Asked before the exit code is read as a build failure: a build that was
+            // stopped has not failed to compile, and "exited 124 … matched no diagnostic"
+            // sends the reader looking for an error that is not there.
+            failed = true
+            collected.append(launch.run.expiryDiagnostic())
+        } else if Self.buildFailed(exitCode: result.exitCode, diagnostics: diagnostics) {
+            failed = true
+            // A failure the parser could not explain still has to be visible. Without
+            // this the run reports a failing build with no diagnostics attached, which
+            // reads exactly like a clean one.
+            if !diagnostics.contains(where: { $0.severity == .error }) {
+                collected.append(Self.unexplainedFailureDiagnostic(
+                    exitCode: result.exitCode,
+                    destination: destination,
+                    output: combinedOutput
+                ))
+            }
+        }
+        return (collected, failed)
     }
 
     /// The status and the diagnostics to report, from everything the builds printed.

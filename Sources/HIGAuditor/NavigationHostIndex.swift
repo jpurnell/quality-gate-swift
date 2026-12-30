@@ -57,40 +57,41 @@ struct NavigationHostIndex: Sendable, Equatable {
         let collector = Collector(viewMode: .sourceAccurate)
         for tree in trees { collector.walk(tree) }
 
-        // Types first, to a fixed point. Each pass can only add, and there are finitely many
-        // types, so the bound is the number of them.
-        var hosts = seed.types
-        for _ in 0...collector.typeIdentifiers.count {
-            var added = false
-            for (name, identifiers) in collector.typeIdentifiers where !hosts.contains(name) {
-                if !identifiers.isDisjoint(with: markers) || !identifiers.isDisjoint(with: hosts) {
-                    hosts.insert(name)
-                    added = true
-                }
-            }
-            guard added else { break }
-        }
+        // Types first, to a fixed point.
+        let hosts = grownToFixedPoint(collector.typeIdentifiers, from: seed.types)
 
         // Then members, each against the finished set of types and its own type's other
         // hosting members — `content` built from `rows` built from links.
         var membersByType = seed.membersByType
         for (owner, members) in collector.memberIdentifiers {
-            var hosting = membersByType[owner] ?? []
-            for _ in 0...members.count {
-                var added = false
-                for (name, identifiers) in members where !hosting.contains(name) {
-                    if !identifiers.isDisjoint(with: markers) || !identifiers.isDisjoint(with: hosts)
-                        || !identifiers.isDisjoint(with: hosting) {
-                        hosting.insert(name)
-                        added = true
-                    }
-                }
-                guard added else { break }
-            }
+            let hosting = grownToFixedPoint(members, from: membersByType[owner] ?? [], alsoHostedBy: hosts)
             if !hosting.isEmpty { membersByType[owner] = hosting }
         }
 
         return NavigationHostIndex(types: hosts, membersByType: membersByType)
+    }
+
+    /// `seed` grown to a fixed point: a candidate joins once its identifiers include a marker,
+    /// a name in `fixed`, or a name already grown.
+    ///
+    /// Each pass can only add, and there are finitely many candidates, so the bound is the
+    /// number of them.
+    private static func grownToFixedPoint(
+        _ candidates: [String: Set<String>], from seed: Set<String>, alsoHostedBy fixed: Set<String> = []
+    ) -> Set<String> {
+        var grown = seed
+        for _ in 0...candidates.count {
+            var added = false
+            for (name, identifiers) in candidates where !grown.contains(name) {
+                if !identifiers.isDisjoint(with: markers) || !identifiers.isDisjoint(with: fixed)
+                    || !identifiers.isDisjoint(with: grown) {
+                    grown.insert(name)
+                    added = true
+                }
+            }
+            guard added else { break }
+        }
+        return grown
     }
 
     /// The type a declaration node declares or extends, if it is one.

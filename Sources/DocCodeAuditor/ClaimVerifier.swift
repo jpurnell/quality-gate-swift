@@ -161,62 +161,80 @@ public enum ClaimVerifier {
         var mismatches: [ClaimsVerdict.Mismatch] = []
 
         for claim in comparable {
+            let result: ClaimCheck
             switch claim.kind {
             case .value:
-                let expected = ClaimBody.parse(claim.body)
-                guard expected != .prose else {
-                    notComparable.append(claim.articleLine)
-                    continue
-                }
-                guard let record = records[claim.articleLine], record.shape != .opaque else {
-                    // The binding is real and the claim is a number, but the value is not
-                    // reducible to one — a `TimeSeries`, a struct, an enum. Reported, because
-                    // the alternative is a claim that silently stops being checked.
-                    notComparable.append(claim.articleLine)
-                    continue
-                }
-                // A value the program does not reproduce is not a value anyone can be held
-                // to, and comparing it would report whichever of the two runs happened to be
-                // first. Named, not quietly dropped and not counted as checked.
-                guard let again = secondRecords[claim.articleLine],
-                      again.values.count == record.values.count,
-                      zip(record.values, again.values).allSatisfy(ClaimComparison.identical)
-                else {
-                    nondeterministic.append(claim.articleLine)
-                    continue
-                }
-                checked += 1
-                guard !ClaimComparison.matches(expected, record.values) else { continue }
-                mismatches.append(
-                    ClaimsVerdict.Mismatch(
-                        articleLine: claim.articleLine,
-                        documented: ClaimComparison.describe(expected),
-                        measured: record.values.count == 1
-                            ? "\(record.values[0])"
-                            : "[" + record.values.map { "\($0)" }.joined(separator: ", ") + "]"))
-
+                result = checkValue(claim, records: records, secondRecords: secondRecords)
             case .transcript:
-                let expected = expectedTranscript(claim)
-                guard !expected.isEmpty else {
-                    notComparable.append(claim.articleLine)
-                    continue
-                }
-                guard let index = marks[claim.articleLine], index < stdout.count else {
-                    notComparable.append(claim.articleLine)
-                    continue
-                }
+                result = checkTranscript(claim, stdout: stdout, marks: marks)
+            }
+            switch result {
+            case .notComparable:
+                notComparable.append(claim.articleLine)
+            case .nondeterministic:
+                nondeterministic.append(claim.articleLine)
+            case .matched:
                 checked += 1
-                let actual = Array(stdout[index..<min(index + expected.count, stdout.count)])
-                guard actual != expected else { continue }
-                mismatches.append(
-                    ClaimsVerdict.Mismatch(
-                        articleLine: claim.articleLine,
-                        documented: expected.joined(separator: " ⏎ "),
-                        measured: actual.joined(separator: " ⏎ ")))
+            case .mismatched(let mismatch):
+                checked += 1
+                mismatches.append(mismatch)
             }
         }
 
         return verdict(checked: checked, mismatches: mismatches, blocked: nil)
+    }
+
+    /// What checking one comparable claim found.
+    private enum ClaimCheck {
+        case notComparable
+        case nondeterministic
+        case matched
+        case mismatched(ClaimsVerdict.Mismatch)
+    }
+
+    /// A value claim against the values the program recorded for it, in both runs.
+    private static func checkValue(
+        _ claim: OutputClaim, records: [Int: ClaimRecord], secondRecords: [Int: ClaimRecord]
+    ) -> ClaimCheck {
+        let expected = ClaimBody.parse(claim.body)
+        guard expected != .prose else { return .notComparable }
+        guard let record = records[claim.articleLine], record.shape != .opaque else {
+            // The binding is real and the claim is a number, but the value is not
+            // reducible to one — a `TimeSeries`, a struct, an enum. Reported, because
+            // the alternative is a claim that silently stops being checked.
+            return .notComparable
+        }
+        // A value the program does not reproduce is not a value anyone can be held
+        // to, and comparing it would report whichever of the two runs happened to be
+        // first. Named, not quietly dropped and not counted as checked.
+        guard let again = secondRecords[claim.articleLine],
+              again.values.count == record.values.count,
+              zip(record.values, again.values).allSatisfy(ClaimComparison.identical)
+        else {
+            return .nondeterministic
+        }
+        guard !ClaimComparison.matches(expected, record.values) else { return .matched }
+        return .mismatched(
+            ClaimsVerdict.Mismatch(
+                articleLine: claim.articleLine,
+                documented: ClaimComparison.describe(expected),
+                measured: record.values.count == 1
+                    ? "\(record.values[0])"
+                    : "[" + record.values.map { "\($0)" }.joined(separator: ", ") + "]"))
+    }
+
+    /// A transcript claim against the stdout lines its marker points at.
+    private static func checkTranscript(_ claim: OutputClaim, stdout: [String], marks: [Int: Int]) -> ClaimCheck {
+        let expected = expectedTranscript(claim)
+        guard !expected.isEmpty else { return .notComparable }
+        guard let index = marks[claim.articleLine], index < stdout.count else { return .notComparable }
+        let actual = Array(stdout[index..<min(index + expected.count, stdout.count)])
+        guard actual != expected else { return .matched }
+        return .mismatched(
+            ClaimsVerdict.Mismatch(
+                articleLine: claim.articleLine,
+                documented: expected.joined(separator: " ⏎ "),
+                measured: actual.joined(separator: " ⏎ ")))
     }
 
     /// The stdout lines a transcript claim promises.

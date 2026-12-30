@@ -103,7 +103,7 @@ public enum MasterPlanParser {
     public static func parseRoadmapPhases(from content: String) -> [DocumentedPhase] {
         let lines = content.lines
         var phases: [DocumentedPhase] = []
-        var currentPhase: (name: String, label: String?, line: Int, items: [(String, Bool)])?
+        var currentPhase: PhaseInProgress?
         var inRoadmap = false
 
         for (index, line) in lines.enumerated() {
@@ -117,12 +117,7 @@ public enum MasterPlanParser {
 
             // Exit on next top-level section
             if inRoadmap && trimmed.hasPrefix("## ") && !trimmed.contains("Roadmap") {
-                if let phase = currentPhase {
-                    phases.append(DocumentedPhase(
-                        name: phase.name, label: phase.label,
-                        items: phase.items, line: phase.line
-                    ))
-                }
+                appendPhase(currentPhase, to: &phases)
                 break
             }
 
@@ -131,12 +126,7 @@ public enum MasterPlanParser {
             // Match phase headings: ### Phase N: Name (LABEL)
             if trimmed.hasPrefix("### Phase") || trimmed.hasPrefix("### Future") {
                 // Save previous phase
-                if let phase = currentPhase {
-                    phases.append(DocumentedPhase(
-                        name: phase.name, label: phase.label,
-                        items: phase.items, line: phase.line
-                    ))
-                }
+                appendPhase(currentPhase, to: &phases)
 
                 let (name, label) = parsePhaseHeading(trimmed)
                 currentPhase = (name: name, label: label, line: index + 1, items: [])
@@ -145,25 +135,37 @@ public enum MasterPlanParser {
 
             // Match phase items: - [x] or - [ ]
             if let current = currentPhase, trimmed.hasPrefix("- [") {
-                let isComplete = trimmed.hasPrefix("- [x]") || trimmed.hasPrefix("- [X]")
-                let text = extractCheckboxText(trimmed)
-                currentPhase = (
-                    name: current.name, label: current.label,
-                    line: current.line,
-                    items: current.items + [(text, isComplete)]
-                )
+                currentPhase = appendingItem(trimmed, to: current)
             }
         }
 
         // Save last phase
-        if let phase = currentPhase {
-            phases.append(DocumentedPhase(
-                name: phase.name, label: phase.label,
-                items: phase.items, line: phase.line
-            ))
-        }
+        appendPhase(currentPhase, to: &phases)
 
         return phases
+    }
+
+    /// A roadmap phase whose items are still being read.
+    private typealias PhaseInProgress = (name: String, label: String?, line: Int, items: [(String, Bool)])
+
+    /// Appends `phase`, if there is one, as a finished `DocumentedPhase`.
+    private static func appendPhase(_ phase: PhaseInProgress?, to phases: inout [DocumentedPhase]) {
+        guard let phase else { return }
+        phases.append(DocumentedPhase(
+            name: phase.name, label: phase.label,
+            items: phase.items, line: phase.line
+        ))
+    }
+
+    /// `current` with the checkbox item on `trimmed` added.
+    private static func appendingItem(_ trimmed: String, to current: PhaseInProgress) -> PhaseInProgress {
+        let isComplete = trimmed.hasPrefix("- [x]") || trimmed.hasPrefix("- [X]")
+        let text = extractCheckboxText(trimmed)
+        return (
+            name: current.name, label: current.label,
+            line: current.line,
+            items: current.items + [(text, isComplete)]
+        )
     }
 
     /// Parse the "Last Updated" date from the Master Plan.

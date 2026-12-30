@@ -120,17 +120,7 @@ public struct DependencyAuditor: QualityChecker, Sendable {
         let hasRootManifest = FileManager.default.fileExists(atPath: packageSwiftPath) // SAFETY: CLI reads Package.swift from cwd
 
         var diagnostics: [Diagnostic] = []
-        let packageSwiftContent: String
-        if hasRootManifest {
-            do {
-                packageSwiftContent = try String(contentsOfFile: packageSwiftPath, encoding: .utf8)
-            } catch {
-                Self.logger.warning("Failed to read Package.swift: \(error.localizedDescription, privacy: .public)")
-                packageSwiftContent = ""
-            }
-        } else {
-            packageSwiftContent = ""
-        }
+        let packageSwiftContent = hasRootManifest ? Self.readManifest(at: packageSwiftPath) : ""
         var pins: [ResolvedPin] = []
 
         // --- SPM-specific rules (require root Package.swift) ---
@@ -145,20 +135,10 @@ public struct DependencyAuditor: QualityChecker, Sendable {
                 in: ManifestParser.parse(source: packageSwiftContent),
                 configuredTraits: configuration.traits)
 
-            var resolvedPinCount = 0
-
-            if resolvedExists {
-                if let data = FileManager.default.contents(atPath: resolvedPath), // SAFETY: reads local project file
-                   let json = String(data: data, encoding: .utf8) {
-                    do {
-                        let resolved = try Self.parsePackageResolved(json)
-                        resolvedPinCount = resolved.pins.count
-                        pins = resolved.pins
-                    } catch {
-                        Self.logger.warning("Failed to parse Package.resolved: \(error.localizedDescription, privacy: .public)")
-                    }
-                }
+            if resolvedExists, let resolvedPins = Self.readResolvedPins(at: resolvedPath) {
+                pins = resolvedPins
             }
+            let resolvedPinCount = pins.count
 
             let unresolvedDiagnostics = Self.checkUnresolved(
                 resolvedExists: resolvedExists,
@@ -220,6 +200,29 @@ public struct DependencyAuditor: QualityChecker, Sendable {
     }
 
     // MARK: - Internal Helpers
+
+    /// The root manifest's text, or empty (logged) when it cannot be read.
+    private static func readManifest(at path: String) -> String {
+        do {
+            return try String(contentsOfFile: path, encoding: .utf8)
+        } catch {
+            logger.warning("Failed to read Package.swift: \(error.localizedDescription, privacy: .public)")
+            return ""
+        }
+    }
+
+    /// The pins of the `Package.resolved` at `path`, or `nil` when it cannot be read or parsed (a parse failure is
+    /// logged).
+    private static func readResolvedPins(at path: String) -> [ResolvedPin]? {
+        guard let data = FileManager.default.contents(atPath: path), // SAFETY: reads local project file
+              let json = String(data: data, encoding: .utf8) else { return nil }
+        do {
+            return try parsePackageResolved(json).pins
+        } catch {
+            logger.warning("Failed to parse Package.resolved: \(error.localizedDescription, privacy: .public)")
+            return nil
+        }
+    }
 
     /// Parses a `Package.resolved` JSON string into a ``PackageResolved`` model.
     ///
@@ -427,34 +430,14 @@ public struct DependencyAuditor: QualityChecker, Sendable {
         pins: [ResolvedPin],
         config: DependencyAuditorConfig
     ) -> [Diagnostic] {
-        let fm = FileManager.default
         var knownModules = systemFrameworks
 
         // Parse root manifest once via AST
         let rootInfo = ManifestParser.parse(source: packageSwiftContent)
-        addModuleNames(rootInfo.targetNames, into: &knownModules)
-        addModuleNames(rootInfo.productNames, into: &knownModules)
-        addModuleNames(rootInfo.declaredNames, into: &knownModules)
-        addURLDerivedNames(from: rootInfo.packageURLs, into: &knownModules)
+        addManifestNames(rootInfo, into: &knownModules)
 
         // Parse all discovered sub-manifests once each (monorepo support)
-        let manifests = discoverPackageManifests(in: projectRoot)
-        var manifestInfos: [(path: String, info: ManifestParser.ManifestInfo)] = []
-        for manifestPath in manifests {
-            let content: String
-            do {
-                content = try String(contentsOfFile: manifestPath, encoding: .utf8)
-            } catch {
-                logger.warning("Skipping unreadable manifest: \(manifestPath, privacy: .public): \(error.localizedDescription, privacy: .public)")
-                continue
-            }
-            let info = ManifestParser.parse(source: content)
-            manifestInfos.append((path: manifestPath, info: info))
-            addModuleNames(info.targetNames, into: &knownModules)
-            addModuleNames(info.productNames, into: &knownModules)
-            addModuleNames(info.declaredNames, into: &knownModules)
-            addURLDerivedNames(from: info.packageURLs, into: &knownModules)
-        }
+        let manifestInfos = parseManifests(discoverPackageManifests(in: projectRoot), into: &knownModules)
 
         // Add package identities and derived names from Package.resolved
         for pin in pins {
@@ -462,40 +445,10 @@ public struct DependencyAuditor: QualityChecker, Sendable {
         }
 
         // Also scan Package.resolved files in subdirectories (monorepo)
-        for (manifestPath, _) in manifestInfos {
-            let packageDir = (manifestPath as NSString).deletingLastPathComponent
-            let resolvedPath = (packageDir as NSString).appendingPathComponent("Package.resolved")
-            // SAFETY: CLI reads Package.resolved from discovered local package directories
-            guard let data = fm.contents(atPath: resolvedPath),
-                  let json = String(data: data, encoding: .utf8) else { continue }
-            let resolvedPins = parseResolvedPins(from: json)
-            for pin in resolvedPins {
-                addPinDerivedNames(pin: pin, into: &knownModules)
-            }
-        }
+        addSubdirectoryPins(manifestInfos, into: &knownModules)
 
         // Scan .build/checkouts/ for dependency-vended products and targets
-        let checkoutsDir = (projectRoot as NSString).appendingPathComponent(".build/checkouts")
-        do {
-            let checkoutEntries = try fm.contentsOfDirectory(atPath: checkoutsDir) // SAFETY: CLI tool reads local .build/checkouts
-            for entry in checkoutEntries {
-                let depManifest = (checkoutsDir as NSString)
-                    .appendingPathComponent(entry)
-                    .appending("/Package.swift")
-                let content: String
-                do {
-                    content = try String(contentsOfFile: depManifest, encoding: .utf8)
-                } catch {
-                    logger.warning("Skipping unreadable checkout manifest: \(depManifest, privacy: .public): \(error.localizedDescription, privacy: .public)")
-                    continue
-                }
-                let info = ManifestParser.parse(source: content)
-                knownModules.formUnion(info.productNames)
-                knownModules.formUnion(info.targetNames)
-            }
-        } catch {
-            logger.warning("Could not list .build/checkouts directory: \(error.localizedDescription, privacy: .public)")
-        }
+        addCheckoutModules(projectRoot: projectRoot, into: &knownModules)
 
         // Add user-configured additional modules
         knownModules.formUnion(config.additionalKnownModules)
@@ -519,32 +472,112 @@ public struct DependencyAuditor: QualityChecker, Sendable {
         for (packageRoot, excludePaths) in packageExcludes {
             for dir in ["Sources", "Tests"] {
                 let dirPath = (packageRoot as NSString).appendingPathComponent(dir)
-                for entry in FileTreeWalker(root: dirPath) {
-                    let relativePath = entry.relativePath
-                    guard relativePath.hasSuffix(".swift") else { continue }
-
-                    let shouldExclude = excludePaths.contains { excludePath in
-                        relativePath.hasPrefix(excludePath + "/") || relativePath == excludePath
-                    }
-                    guard !shouldExclude else { continue }
-
-                    let fullPath = (dirPath as NSString).appendingPathComponent(relativePath)
-                    let content: String
-                    do {
-                        content = try String(contentsOfFile: fullPath, encoding: .utf8)
-                    } catch {
-                        logger.warning("Skipping unreadable source file: \(fullPath, privacy: .public): \(error.localizedDescription, privacy: .public)")
-                        continue
-                    }
-                    let relativeToRoot = fullPath.hasPrefix(projectRoot)
-                        ? String(fullPath.dropFirst(projectRoot.count + 1))
-                        : fullPath
-                    sourceFiles.append((path: relativeToRoot, content: content))
-                }
+                sourceFiles += swiftSources(in: dirPath, excludePaths: excludePaths, projectRoot: projectRoot)
             }
         }
 
         return checkHallucinatedImports(sourceFiles: sourceFiles, knownModules: knownModules)
+    }
+
+    /// Adds a manifest's target, product, declared and URL-derived names.
+    private static func addManifestNames(_ info: ManifestParser.ManifestInfo, into knownModules: inout Set<String>) {
+        addModuleNames(info.targetNames, into: &knownModules)
+        addModuleNames(info.productNames, into: &knownModules)
+        addModuleNames(info.declaredNames, into: &knownModules)
+        addURLDerivedNames(from: info.packageURLs, into: &knownModules)
+    }
+
+    /// Parses each readable manifest, adding its names; unreadable ones are logged and skipped.
+    private static func parseManifests(
+        _ manifests: [String], into knownModules: inout Set<String>
+    ) -> [(path: String, info: ManifestParser.ManifestInfo)] {
+        var manifestInfos: [(path: String, info: ManifestParser.ManifestInfo)] = []
+        for manifestPath in manifests {
+            let content: String
+            do {
+                content = try String(contentsOfFile: manifestPath, encoding: .utf8)
+            } catch {
+                logger.warning("Skipping unreadable manifest: \(manifestPath, privacy: .public): \(error.localizedDescription, privacy: .public)")
+                continue
+            }
+            let info = ManifestParser.parse(source: content)
+            manifestInfos.append((path: manifestPath, info: info))
+            addManifestNames(info, into: &knownModules)
+        }
+        return manifestInfos
+    }
+
+    /// Adds the pins of the `Package.resolved` beside each sub-manifest.
+    private static func addSubdirectoryPins(
+        _ manifestInfos: [(path: String, info: ManifestParser.ManifestInfo)], into knownModules: inout Set<String>
+    ) {
+        let fm = FileManager.default
+        for (manifestPath, _) in manifestInfos {
+            let packageDir = (manifestPath as NSString).deletingLastPathComponent
+            let resolvedPath = (packageDir as NSString).appendingPathComponent("Package.resolved")
+            // SAFETY: CLI reads Package.resolved from discovered local package directories
+            guard let data = fm.contents(atPath: resolvedPath),
+                  let json = String(data: data, encoding: .utf8) else { continue }
+            let resolvedPins = parseResolvedPins(from: json)
+            for pin in resolvedPins {
+                addPinDerivedNames(pin: pin, into: &knownModules)
+            }
+        }
+    }
+
+    /// Adds the products and targets of every dependency checked out under `.build/checkouts`.
+    private static func addCheckoutModules(projectRoot: String, into knownModules: inout Set<String>) {
+        let checkoutsDir = (projectRoot as NSString).appendingPathComponent(".build/checkouts")
+        do {
+            let checkoutEntries = try FileManager.default.contentsOfDirectory(atPath: checkoutsDir) // SAFETY: CLI tool reads local .build/checkouts
+            for entry in checkoutEntries {
+                let depManifest = (checkoutsDir as NSString)
+                    .appendingPathComponent(entry)
+                    .appending("/Package.swift")
+                let content: String
+                do {
+                    content = try String(contentsOfFile: depManifest, encoding: .utf8)
+                } catch {
+                    logger.warning("Skipping unreadable checkout manifest: \(depManifest, privacy: .public): \(error.localizedDescription, privacy: .public)")
+                    continue
+                }
+                let info = ManifestParser.parse(source: content)
+                knownModules.formUnion(info.productNames)
+                knownModules.formUnion(info.targetNames)
+            }
+        } catch {
+            logger.warning("Could not list .build/checkouts directory: \(error.localizedDescription, privacy: .public)")
+        }
+    }
+
+    /// The readable `.swift` files under `dirPath` that no exclude path covers, with paths relative to the project root.
+    private static func swiftSources(
+        in dirPath: String, excludePaths: [String], projectRoot: String
+    ) -> [(path: String, content: String)] {
+        var sourceFiles: [(path: String, content: String)] = []
+        for entry in FileTreeWalker(root: dirPath) {
+            let relativePath = entry.relativePath
+            guard relativePath.hasSuffix(".swift") else { continue }
+
+            let shouldExclude = excludePaths.contains { excludePath in
+                relativePath.hasPrefix(excludePath + "/") || relativePath == excludePath
+            }
+            guard !shouldExclude else { continue }
+
+            let fullPath = (dirPath as NSString).appendingPathComponent(relativePath)
+            let content: String
+            do {
+                content = try String(contentsOfFile: fullPath, encoding: .utf8)
+            } catch {
+                logger.warning("Skipping unreadable source file: \(fullPath, privacy: .public): \(error.localizedDescription, privacy: .public)")
+                continue
+            }
+            let relativeToRoot = fullPath.hasPrefix(projectRoot)
+                ? String(fullPath.dropFirst(projectRoot.count + 1))
+                : fullPath
+            sourceFiles.append((path: relativeToRoot, content: content))
+        }
+        return sourceFiles
     }
 
     /// Adds identity, PascalCase, and URL-derived names from a resolved pin.

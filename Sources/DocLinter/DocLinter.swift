@@ -272,26 +272,31 @@ public struct DocLinter: QualityChecker, Sendable {
             let root = URL(fileURLWithPath: projectRoot).appendingPathComponent(spelling)
             // Most spellings are absent; probing them is not a failed walk worth a warning.
             for entry in FileTreeWalker(root: root, options: [.skipsHiddenFiles]) {
-                let url = entry.url
-                let isArticle = url.pathExtension == "md"
-                let isSwift = url.pathExtension == "swift"
-                guard isArticle || isSwift else { continue }
-                guard let text = SourceFileReader.read(url, checker: "doc-lint") else { continue }
-                // In Swift, only doc comments carry symbol links; ordinary comments and
-                // string literals containing double backticks are not references.
-                let searchable = isSwift
-                    ? text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
-                        .map { $0.trimmingCharacters(in: .whitespaces).hasPrefix("///") ? String($0) : "" }
-                        .joined(separator: "\n")
-                    : text
-                diagnostics += AmbiguousSymbolLink
-                    .findings(in: searchable, declaredLocally: declared)
-                    .map { AmbiguousSymbolLink.diagnostic(for: $0, path: url.path) }
+                diagnostics += ambiguousLinkDiagnostics(in: entry.url, declared: declared)
             }
         }
         return diagnostics.sorted {
             ($0.filePath ?? "", $0.lineNumber ?? 0) < ($1.filePath ?? "", $1.lineNumber ?? 0)
         }
+    }
+
+    /// ``ambiguousLinkDiagnostics(projectRoot:)`` for one article or Swift file; nothing for
+    /// any other file.
+    private static func ambiguousLinkDiagnostics(in url: URL, declared: [String: String]) -> [Diagnostic] {
+        let isArticle = url.pathExtension == "md"
+        let isSwift = url.pathExtension == "swift"
+        guard isArticle || isSwift else { return [] }
+        guard let text = SourceFileReader.read(url, checker: "doc-lint") else { return [] }
+        // In Swift, only doc comments carry symbol links; ordinary comments and
+        // string literals containing double backticks are not references.
+        let searchable = isSwift
+            ? text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
+                .map { $0.trimmingCharacters(in: .whitespaces).hasPrefix("///") ? String($0) : "" }
+                .joined(separator: "\n")
+            : text
+        return AmbiguousSymbolLink
+            .findings(in: searchable, declaredLocally: declared)
+            .map { AmbiguousSymbolLink.diagnostic(for: $0, path: url.path) }
     }
 
     /// Every target that owns a DocC catalogue, sorted.
@@ -396,21 +401,29 @@ public struct DocLinter: QualityChecker, Sendable {
                 text = text[end.upperBound...]
                 inBlock = false
             }
-            while let open = text.range(of: "/*") {
-                if let close = text.range(of: "*/", range: open.upperBound..<text.endIndex) {
-                    text = text[text.startIndex..<open.lowerBound] + text[close.upperBound...]
-                } else {
-                    text = text[text.startIndex..<open.lowerBound]
-                    inBlock = true
-                    break
-                }
-            }
+            text = strippingBlockComments(text, inBlock: &inBlock)
             if let line = text.range(of: "//") {
                 text = text[text.startIndex..<line.lowerBound]
             }
             out += text + "\n"
         }
         return out
+    }
+
+    /// `text` with its `/* */` comments removed; one left open sets `inBlock` and takes the
+    /// rest of the line.
+    private static func strippingBlockComments(_ line: Substring, inBlock: inout Bool) -> Substring {
+        var text = line
+        while let open = text.range(of: "/*") {
+            if let close = text.range(of: "*/", range: open.upperBound..<text.endIndex) {
+                text = text[text.startIndex..<open.lowerBound] + text[close.upperBound...]
+            } else {
+                text = text[text.startIndex..<open.lowerBound]
+                inBlock = true
+                break
+            }
+        }
+        return text
     }
 
     /// One warning per catalogue DocC was never given.
@@ -577,13 +590,7 @@ public struct DocLinter: QualityChecker, Sendable {
         // Pattern for file:line:column: severity: message
         // Example: /path/to/Sources/Module/File.swift:10:5: warning: No documentation for 'myFunc'
         let fileLocationPattern = #"^(.+?):(\d+):(\d+):\s*(warning|error|note):\s*(.+)$"#
-        let fileLocationRegex: NSRegularExpression?
-        do {
-            fileLocationRegex = try NSRegularExpression(pattern: fileLocationPattern, options: [])
-        } catch {
-            logger.warning("Failed to compile file-location regex: \(error.localizedDescription, privacy: .public)")
-            fileLocationRegex = nil
-        }
+        let fileLocationRegex = compiledRegex(fileLocationPattern, named: "file-location")
 
         // Pattern for simple severity: message
         // Example: warning: 'MyType' doesn't exist at '/MyModule/MyType'
@@ -599,104 +606,114 @@ public struct DocLinter: QualityChecker, Sendable {
         // used the inline format — the supported paths were not incomplete, they were unreached.
         // The end of the range is optional because it must be tolerated, not because it is used.
         let continuationPattern = #"^\s*-->\s*(.+?):(\d+):(\d+)(?:-\d+:\d+)?$"#
-        let simpleRegex: NSRegularExpression?
-        do {
-            simpleRegex = try NSRegularExpression(pattern: simplePattern, options: [])
-        } catch {
-            logger.warning("Failed to compile simple-severity regex: \(error.localizedDescription, privacy: .public)")
-            simpleRegex = nil
-        }
-
-        let continuationRegex: NSRegularExpression?
-        do {
-            continuationRegex = try NSRegularExpression(pattern: continuationPattern, options: [])
-        } catch {
-            logger.warning("Failed to compile continuation regex: \(error.localizedDescription, privacy: .public)")
-            continuationRegex = nil
-        }
+        let simpleRegex = compiledRegex(simplePattern, named: "simple-severity")
+        let continuationRegex = compiledRegex(continuationPattern, named: "continuation")
 
         for (index, line) in lines.enumerated() {
             let trimmed = line.trimmingCharacters(in: .whitespaces)
-
-            // A continuation belongs to the diagnostic above it and is never one itself.
-            if trimmed.hasPrefix("-->") { continue }
-            // DocC prints the offending source under the location, with `|` gutters and a
-            // `╰─suggestion:` marker. None of it is a finding.
-            if trimmed.contains("╰─") { continue }
-
-            // Skip empty lines and progress messages
-            if trimmed.isEmpty { continue }
-            if trimmed.hasPrefix("[") { continue }  // [1/10] Compiling...
-            if trimmed.hasPrefix("Building") { continue }
-            if trimmed.hasPrefix("Build complete") { continue }
-            if trimmed.hasPrefix("Finished building") { continue }
-            if trimmed.hasPrefix("Compiling") { continue }
+            if isNotAFinding(trimmed) { continue }
 
             let range = NSRange(trimmed.startIndex..., in: trimmed)
 
             // Try file:line:column pattern first
             if let fileLocationRegex = fileLocationRegex,
                let match = fileLocationRegex.firstMatch(in: trimmed, options: [], range: range) {
-
-                let filePath = extractGroup(match, group: 1, from: trimmed)
-                let lineNum = Int(extractGroup(match, group: 2, from: trimmed)) ?? 0
-                let colNum = Int(extractGroup(match, group: 3, from: trimmed)) ?? 0
-                let severityStr = extractGroup(match, group: 4, from: trimmed)
-                let message = extractGroup(match, group: 5, from: trimmed)
-
-                let severity = parseSeverity(severityStr)
-
-                diagnostics.append(Diagnostic(
-                    severity: severity,
-                    message: message,
-                    filePath: filePath,
-                    lineNumber: lineNum,
-                    columnNumber: colNum,
-                    ruleId: "docc"
-                ))
+                diagnostics.append(fileLocationDiagnostic(match, in: trimmed))
                 continue
             }
 
             // Try simple severity: message pattern
             if let simpleRegex = simpleRegex,
                let match = simpleRegex.firstMatch(in: trimmed, options: [], range: range) {
-
-                let severityStr = extractGroup(match, group: 1, from: trimmed)
-                let message = extractGroup(match, group: 2, from: trimmed)
-
-                let severity = parseSeverity(severityStr)
-
-                // The location, if DocC put it on a following line. Blank lines between the two
-                // are tolerated; anything else ends the search, so a message with no location of
-                // its own never adopts the next diagnostic's.
-                if let continuationRegex,
-                   let location = Self.locationBelow(
-                    index: index, lines: lines, regex: continuationRegex) {
-                    diagnostics.append(Diagnostic(
-                        severity: DependencyBuildNoise.isNoise(message) ? .note : severity,
-                        message: message,
-                        filePath: location.path,
-                        lineNumber: location.line,
-                        columnNumber: location.column,
-                        ruleId: DependencyBuildNoise.isNoise(message)
-                            ? "doc-lint.dependency-build-noise"
-                            : "docc"))
-                    continue
-                }
-
-                diagnostics.append(Diagnostic(
-                    severity: DependencyBuildNoise.isNoise(message) ? .note : severity,
-                    message: DependencyBuildNoise.isNoise(message)
-                        ? "\(message) — build-graph noise from a dependency artifact; the project under test cannot act on it."
-                        : message,
-                    ruleId: DependencyBuildNoise.isNoise(message)
-                        ? "doc-lint.dependency-build-noise"
-                        : "docc"
-                ))
+                diagnostics.append(simpleDiagnostic(
+                    match, in: trimmed, index: index, lines: lines, continuationRegex: continuationRegex))
             }
         }
 
         return diagnostics
+    }
+
+    /// A compiled pattern, or `nil` — logged — if it does not compile.
+    private static func compiledRegex(_ pattern: String, named name: String) -> NSRegularExpression? {
+        do {
+            return try NSRegularExpression(pattern: pattern, options: [])
+        } catch {
+            logger.warning("Failed to compile \(name, privacy: .public) regex: \(error.localizedDescription, privacy: .public)")
+            return nil
+        }
+    }
+
+    /// Lines of DocC output that are never a finding of their own.
+    private static func isNotAFinding(_ trimmed: String) -> Bool {
+        // A continuation belongs to the diagnostic above it and is never one itself.
+        if trimmed.hasPrefix("-->") { return true }
+        // DocC prints the offending source under the location, with `|` gutters and a
+        // `╰─suggestion:` marker. None of it is a finding.
+        if trimmed.contains("╰─") { return true }
+
+        // Skip empty lines and progress messages
+        if trimmed.isEmpty { return true }
+        // `[` is `[1/10] Compiling...`.
+        return ["[", "Building", "Build complete", "Finished building", "Compiling"]
+            .contains { trimmed.hasPrefix($0) }
+    }
+
+    /// A `file:line:column: severity: message` line.
+    private static func fileLocationDiagnostic(_ match: NSTextCheckingResult, in trimmed: String) -> Diagnostic {
+        let filePath = extractGroup(match, group: 1, from: trimmed)
+        let lineNum = Int(extractGroup(match, group: 2, from: trimmed)) ?? 0
+        let colNum = Int(extractGroup(match, group: 3, from: trimmed)) ?? 0
+        let severityStr = extractGroup(match, group: 4, from: trimmed)
+        let message = extractGroup(match, group: 5, from: trimmed)
+
+        let severity = parseSeverity(severityStr)
+
+        return Diagnostic(
+            severity: severity,
+            message: message,
+            filePath: filePath,
+            lineNumber: lineNum,
+            columnNumber: colNum,
+            ruleId: "docc"
+        )
+    }
+
+    /// A `severity: message` line, located by the `-->` line below it when DocC wrote one.
+    private static func simpleDiagnostic(
+        _ match: NSTextCheckingResult, in trimmed: String, index: Int, lines: [String],
+        continuationRegex: NSRegularExpression?
+    ) -> Diagnostic {
+        let severityStr = extractGroup(match, group: 1, from: trimmed)
+        let message = extractGroup(match, group: 2, from: trimmed)
+
+        let severity = parseSeverity(severityStr)
+
+        // The location, if DocC put it on a following line. Blank lines between the two
+        // are tolerated; anything else ends the search, so a message with no location of
+        // its own never adopts the next diagnostic's.
+        if let continuationRegex,
+           let location = Self.locationBelow(
+            index: index, lines: lines, regex: continuationRegex) {
+            return Diagnostic(
+                severity: DependencyBuildNoise.isNoise(message) ? .note : severity,
+                message: message,
+                filePath: location.path,
+                lineNumber: location.line,
+                columnNumber: location.column,
+                ruleId: DependencyBuildNoise.isNoise(message)
+                    ? "doc-lint.dependency-build-noise"
+                    : "docc")
+        }
+
+        return Diagnostic(
+            severity: DependencyBuildNoise.isNoise(message) ? .note : severity,
+            message: DependencyBuildNoise.isNoise(message)
+                ? "\(message) — build-graph noise from a dependency artifact; the project under test cannot act on it."
+                : message,
+            ruleId: DependencyBuildNoise.isNoise(message)
+                ? "doc-lint.dependency-build-noise"
+                : "docc"
+        )
     }
 
     /// Creates a CheckResult from documentation generator output.
@@ -929,25 +946,33 @@ public struct DocLinter: QualityChecker, Sendable {
                 logger.warning("Skipping unreadable file \(file, privacy: .public): \(error.localizedDescription, privacy: .public)")
                 continue
             }
-            let lines = content.lines
-
-            for (lineIndex, line) in lines.enumerated() {
-                let trimmed = line.trimmingCharacters(in: .whitespaces)
-                guard trimmed.contains("func \(methodBaseName)") else { continue }
-
-                var docLine = lineIndex - 1
-                while docLine >= 0 {
-                    let docTrimmed = lines[docLine].trimmingCharacters(in: .whitespaces)
-                    guard docTrimmed.hasPrefix("///") || docTrimmed.hasPrefix("*") || docTrimmed.isEmpty else { break }
-                    if lineContainsSymbolRef(docTrimmed, symbol: symbol) {
-                        locations.append(SourceLocation(filePath: file, lineNumber: docLine + 1))
-                    }
-                    docLine -= 1
-                }
-            }
+            locations += docCommentReferences(
+                to: symbol, aboveFunctionNamed: methodBaseName, in: content.lines, file: file)
         }
 
         return locations.isEmpty ? findSymbolInDocComments(symbol, files: files) : locations
+    }
+
+    /// Lines of the doc comment above each `func methodBaseName` in `lines` that refer to `symbol`.
+    private static func docCommentReferences(
+        to symbol: String, aboveFunctionNamed methodBaseName: String, in lines: [String], file: String
+    ) -> [SourceLocation] {
+        var locations: [SourceLocation] = []
+        for (lineIndex, line) in lines.enumerated() {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            guard trimmed.contains("func \(methodBaseName)") else { continue }
+
+            var docLine = lineIndex - 1
+            while docLine >= 0 {
+                let docTrimmed = lines[docLine].trimmingCharacters(in: .whitespaces)
+                guard docTrimmed.hasPrefix("///") || docTrimmed.hasPrefix("*") || docTrimmed.isEmpty else { break }
+                if lineContainsSymbolRef(docTrimmed, symbol: symbol) {
+                    locations.append(SourceLocation(filePath: file, lineNumber: docLine + 1))
+                }
+                docLine -= 1
+            }
+        }
+        return locations
     }
 
     private static func withLocation(_ diagnostic: Diagnostic, from loc: SourceLocation) -> Diagnostic {

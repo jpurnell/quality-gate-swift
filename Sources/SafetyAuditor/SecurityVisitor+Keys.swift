@@ -113,6 +113,11 @@ extension SecurityVisitor {
             reportKeyIfLiteral(argument.expression, subject: "\(last)'s key argument")
         }
 
+        checkLabelledKeyArguments(node, components: components, last: last)
+    }
+
+    /// Keys named by their argument label: `PrivateKey(rawRepresentation:)`, `AES(key:…)`.
+    private func checkLabelledKeyArguments(_ node: FunctionCallExprSyntax, components: [String], last: String) {
         // P256.Signing.PrivateKey(rawRepresentation:) and its siblings.
         if last == "PrivateKey", components.contains(where: Self.privateKeyFamilies.contains) {
             for argument in node.arguments {
@@ -192,7 +197,15 @@ extension SecurityVisitor {
         guard let last = components.last else { return }
         let arguments = Array(node.arguments)
 
-        // CCCrypt / CCCryptorCreate: argument 5, unless decrypting or in ECB.
+        checkCommonCryptoIV(arguments, components: components, last: last)
+        checkCBCEncryptIV(arguments, components: components, last: last)
+        checkLiteralNonce(node, arguments: arguments, components: components)
+        checkSealNonce(arguments, components: components, last: last)
+        checkCryptoSwiftIV(arguments, components: components, last: last)
+    }
+
+    /// CCCrypt / CCCryptorCreate: argument 5, unless decrypting or in ECB.
+    private func checkCommonCryptoIV(_ arguments: [LabeledExprSyntax], components: [String], last: String) {
         if components.count == 1, Self.commonCryptoIVCalls.contains(last), arguments.count > 5 {
             let operation = Set(arguments[0].expression.tokens(viewMode: .sourceAccurate).map(\.text))
             let options = Set(arguments[2].expression.tokens(viewMode: .sourceAccurate).map(\.text))
@@ -206,8 +219,10 @@ extension SecurityVisitor {
                                 : "\(last) encrypts in CBC mode with an IV written into the source")
             }
         }
+    }
 
-        // AES._CBC.encrypt(…, iv: AES._CBC.IV(ivBytes: <literal>)).
+    /// AES._CBC.encrypt(…, iv: AES._CBC.IV(ivBytes: <literal>)).
+    private func checkCBCEncryptIV(_ arguments: [LabeledExprSyntax], components: [String], last: String) {
         if last == "encrypt", components.dropLast().last == "_CBC" {
             for argument in arguments where Self.namesSecurityParameter(argument.label?.text) {
                 if isLiteralCBCIV(argument.expression) {
@@ -216,23 +231,31 @@ extension SecurityVisitor {
                 }
             }
         }
+    }
 
-        // AES.GCM.Nonce(data: <literal>) / ChaChaPoly.Nonce(data: <literal>), unless rebuilding a box to open.
+    /// AES.GCM.Nonce(data: <literal>) / ChaChaPoly.Nonce(data: <literal>), unless rebuilding a box to open.
+    private func checkLiteralNonce(
+        _ node: FunctionCallExprSyntax, arguments: [LabeledExprSyntax], components: [String]
+    ) {
         if Self.isNonceConstruction(node), let data = arguments.first(where: { $0.label?.text == "data" }),
            literalDerivation(of: data.expression) != nil, !Self.isInsideSealedBox(node) {
             reportStaticIV(at: node, cwe: "CWE-323",
                            what: "\(components.joined(separator: ".")) is built from literal bytes, so every "
                             + "message sealed with it under one key shares a nonce")
         }
+    }
 
-        // seal(…, nonce: <a nonce held in a static or file-scope let>).
+    /// seal(…, nonce: <a nonce held in a static or file-scope let>).
+    private func checkSealNonce(_ arguments: [LabeledExprSyntax], components: [String], last: String) {
         if last == "seal", let family = components.dropLast().last, family == "GCM" || family == "ChaChaPoly" {
             for argument in arguments where Self.namesSecurityParameter(argument.label?.text) {
                 checkHeldNonce(argument.expression)
             }
         }
+    }
 
-        // CryptoSwift: `CBC(iv:)`, `ChaCha20(key:iv:)` — the IV is named by its label.
+    /// CryptoSwift: `CBC(iv:)`, `ChaCha20(key:iv:)` — the IV is named by its label.
+    private func checkCryptoSwiftIV(_ arguments: [LabeledExprSyntax], components: [String], last: String) {
         if components.count == 1, Self.cryptoSwiftKeyedTypes.contains(last) {
             for argument in arguments where Self.namesSecurityParameter(argument.label?.text) {
                 guard literalDerivation(of: argument.expression) != nil else { continue }
@@ -332,15 +355,7 @@ extension SecurityVisitor {
 
         // swift-crypto: KDF.Insecure.PBKDF2.deriveKey(…, unsafeUncheckedRounds:).
         if last == "deriveKey", let rounds = arguments.first(where: { $0.label?.text == "unsafeUncheckedRounds" }) {
-            let count = Self.integerLiteral(rounds.expression)
-            let below = count.map { $0 < Self.pbkdf2RoundFloor } ?? false
-            reportWeakKDF(
-                at: rounds.expression, severity: below ? .error : .warning,
-                message: below
-                    ? "PBKDF2 runs \(count ?? 0) rounds through unsafeUncheckedRounds:, below the 210,000 "
-                        + "the checked overload enforces."
-                    : "PBKDF2 is called through unsafeUncheckedRounds:, the only way under the 210,000-round "
-                        + "floor the checked overload enforces.")
+            reportUncheckedRounds(rounds.expression)
         }
 
         // A bare digest of a password: SHA256.hash(data: password…), CC_SHA256(password, …).
@@ -358,6 +373,19 @@ extension SecurityVisitor {
                           message: "\(callee) is applied to '\(password)'. A fast digest of a password is "
                             + "a dictionary attack's best case: one hash per guess, no salt, no work factor.")
         }
+    }
+
+    /// `unsafeUncheckedRounds:` — an error below the floor, a warning otherwise.
+    private func reportUncheckedRounds(_ rounds: ExprSyntax) {
+        let count = Self.integerLiteral(rounds)
+        let below = count.map { $0 < Self.pbkdf2RoundFloor } ?? false
+        reportWeakKDF(
+            at: rounds, severity: below ? .error : .warning,
+            message: below
+                ? "PBKDF2 runs \(count ?? 0) rounds through unsafeUncheckedRounds:, below the 210,000 "
+                    + "the checked overload enforces."
+                : "PBKDF2 is called through unsafeUncheckedRounds:, the only way under the 210,000-round "
+                    + "floor the checked overload enforces.")
     }
 
     /// The first identifier in `expression` that names a password, PIN included.

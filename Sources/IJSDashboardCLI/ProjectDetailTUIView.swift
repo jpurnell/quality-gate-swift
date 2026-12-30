@@ -322,6 +322,32 @@ public enum ProjectDetailTUIView: Sendable {
             buf.appendLine(boxRow("  Quality Score: N/A", width: width))
         }
 
+        appendTrajectoryStatus(into: &buf, project: project, pulse: pulse, width: width)
+
+        buf.appendLine(boxRow("", width: width))
+
+        buf.appendLine(DashboardChrome.sectionRule(width: width))
+        buf.appendLine(boxRow("  Override Tier:", width: width))
+        buf.appendLine(boxRow("", width: width))
+
+        appendTierOptions(into: &buf, current: manifestOverride ?? pulseTier, state: state, width: width)
+
+        buf.appendLine(boxRow("", width: width))
+        if state.tierPickerActive {
+            buf.appendLine(boxRow(ANSICodes.dim + "  \u{2191}\u{2193} Select  Enter Confirm  Esc Cancel" + ANSICodes.reset, width: width))
+        } else {
+            buf.appendLine(boxRow(ANSICodes.dim + "  Enter to edit tier override" + ANSICodes.reset, width: width))
+        }
+        buf.appendLine(boxRow("", width: width))
+    }
+
+    /// The trajectory and validity lines for one project, or "insufficient data".
+    private static func appendTrajectoryStatus(
+        into buf: inout ScreenBuffer,
+        project: ProjectSummary,
+        pulse: InstitutionalPulse?,
+        width: Int
+    ) {
         if let trajectories = pulse?.projectTrajectories,
            let traj = trajectories.first(where: { $0.projectID == project.projectID }) {
             let arrow = traj.slope >= 0 ? "\u{2191}" : "\u{2193}"
@@ -335,16 +361,18 @@ public enum ProjectDetailTUIView: Sendable {
         } else {
             buf.appendLine(boxRow("  Trajectory:    insufficient data", width: width))
         }
+    }
 
-        buf.appendLine(boxRow("", width: width))
-
-        buf.appendLine(DashboardChrome.sectionRule(width: width))
-        buf.appendLine(boxRow("  Override Tier:", width: width))
-        buf.appendLine(boxRow("", width: width))
-
+    /// One line per tier: the picker's selection reversed, the current tier bracketed.
+    private static func appendTierOptions(
+        into buf: inout ScreenBuffer,
+        current: ProjectTier?,
+        state: DashboardState,
+        width: Int
+    ) {
         let allTiers = ProjectTier.allCases
         for (idx, tierCase) in allTiers.enumerated() {
-            let isCurrent = (manifestOverride ?? pulseTier) == tierCase
+            let isCurrent = current == tierCase
             let isPickerSelected = state.tierPickerActive && idx == state.tierPickerIndex
 
             var label = "  "
@@ -357,14 +385,6 @@ public enum ProjectDetailTUIView: Sendable {
             }
             buf.appendLine(boxRow(label, width: width))
         }
-
-        buf.appendLine(boxRow("", width: width))
-        if state.tierPickerActive {
-            buf.appendLine(boxRow(ANSICodes.dim + "  \u{2191}\u{2193} Select  Enter Confirm  Esc Cancel" + ANSICodes.reset, width: width))
-        } else {
-            buf.appendLine(boxRow(ANSICodes.dim + "  Enter to edit tier override" + ANSICodes.reset, width: width))
-        }
-        buf.appendLine(boxRow("", width: width))
     }
 
     // MARK: - Helpers

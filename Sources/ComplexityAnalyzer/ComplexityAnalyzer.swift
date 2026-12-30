@@ -60,46 +60,9 @@ public struct ComplexityAnalyzer: QualityChecker, Sendable {
         let threshold = configuration.complexity.cognitiveThreshold
         var records = scanProject(configuration: configuration)
 
-        var diagnostics: [Diagnostic] = []
-        for record in records where record.cognitiveComplexity > threshold {
-            let moduleThreshold = configuration.complexity.moduleThresholds[record.moduleName] ?? threshold
-            guard record.cognitiveComplexity > moduleThreshold else { continue }
-
-            var message = "\(record.functionName) has cognitive complexity \(record.cognitiveComplexity) (threshold: \(moduleThreshold))"
-            if record.estimatedTimeComplexity != "O(1)" {
-                message += ", estimated \(record.estimatedTimeComplexity)"
-            }
-            diagnostics.append(Diagnostic(
-                severity: .note,
-                message: message,
-                filePath: record.filePath,
-                lineNumber: record.startLine,
-                ruleId: "complexity.cognitive-threshold"
-            ))
-        }
-
+        var diagnostics = thresholdDiagnostics(records, threshold: threshold, configuration: configuration)
         for record in records {
-            for pattern in record.detectedPatterns {
-                diagnostics.append(Diagnostic(
-                    severity: .note,
-                    message: patternMessage(pattern, in: record.functionName),
-                    filePath: record.filePath,
-                    lineNumber: patternLine(pattern),
-                    ruleId: patternRuleId(pattern)
-                ))
-            }
-
-            for basis in record.complexityBasis {
-                if case .callGraphAmplification(let callee, let calleeCost) = basis {
-                    diagnostics.append(Diagnostic(
-                        severity: .note,
-                        message: "\(record.functionName) calls \(callee) (\(calleeCost)) inside a loop — effective \(record.estimatedTimeComplexity)",
-                        filePath: record.filePath,
-                        lineNumber: record.startLine,
-                        ruleId: "complexity.call-graph-amplification"
-                    ))
-                }
-            }
+            diagnostics.append(contentsOf: patternDiagnostics(for: record))
         }
 
         // Pass 2: Cross-module cognitive complexity amplification via IndexStoreDB.
@@ -130,6 +93,57 @@ public struct ComplexityAnalyzer: QualityChecker, Sendable {
             diagnostics: diagnostics,
             duration: duration
         )
+    }
+
+    /// A note for each function whose cognitive complexity exceeds its module's threshold.
+    private func thresholdDiagnostics(
+        _ records: [FunctionComplexityRecord], threshold: Int, configuration: Configuration
+    ) -> [Diagnostic] {
+        var diagnostics: [Diagnostic] = []
+        for record in records where record.cognitiveComplexity > threshold {
+            let moduleThreshold = configuration.complexity.moduleThresholds[record.moduleName] ?? threshold
+            guard record.cognitiveComplexity > moduleThreshold else { continue }
+
+            var message = "\(record.functionName) has cognitive complexity \(record.cognitiveComplexity) (threshold: \(moduleThreshold))"
+            if record.estimatedTimeComplexity != "O(1)" {
+                message += ", estimated \(record.estimatedTimeComplexity)"
+            }
+            diagnostics.append(Diagnostic(
+                severity: .note,
+                message: message,
+                filePath: record.filePath,
+                lineNumber: record.startLine,
+                ruleId: "complexity.cognitive-threshold"
+            ))
+        }
+        return diagnostics
+    }
+
+    /// A note for each pattern detected in `record`, then one for each call it amplifies.
+    private func patternDiagnostics(for record: FunctionComplexityRecord) -> [Diagnostic] {
+        var diagnostics: [Diagnostic] = []
+        for pattern in record.detectedPatterns {
+            diagnostics.append(Diagnostic(
+                severity: .note,
+                message: patternMessage(pattern, in: record.functionName),
+                filePath: record.filePath,
+                lineNumber: patternLine(pattern),
+                ruleId: patternRuleId(pattern)
+            ))
+        }
+
+        for basis in record.complexityBasis {
+            if case .callGraphAmplification(let callee, let calleeCost) = basis {
+                diagnostics.append(Diagnostic(
+                    severity: .note,
+                    message: "\(record.functionName) calls \(callee) (\(calleeCost)) inside a loop — effective \(record.estimatedTimeComplexity)",
+                    filePath: record.filePath,
+                    lineNumber: record.startLine,
+                    ruleId: "complexity.call-graph-amplification"
+                ))
+            }
+        }
+        return diagnostics
     }
 
     /// Scans every Swift file the repository owns and returns per-function complexity records.
@@ -351,11 +365,30 @@ public struct ComplexityAnalyzer: QualityChecker, Sendable {
             complexityByKey[key] = record.cognitiveComplexity
         }
 
-        // Build a lookup of (symbol name -> [(usr, moduleName, filePath)]) for all callable
-        // symbols in the project. Module membership is derived from the symbol's definition
-        // location within the Sources/ directory hierarchy.
+        let symbolsByName = callableSymbolsByName(in: swiftFiles, session: session)
+
+        // For each record, find call edges that cross module boundaries by
+        // querying the index for references (calls) to symbols in other modules.
+        var edges: [CrossModuleCallEdge] = []
+        for record in records {
+            edges.append(contentsOf: crossModuleEdges(
+                from: record, symbolsByName: symbolsByName, complexityByKey: complexityByKey, session: session))
+        }
+
+        return edges
+    }
+
+    /// A project callable symbol, with the module its definition sits in.
+    private typealias CallableEntry = (usr: String, moduleName: String, filePath: String)
+
+    /// Build a lookup of (symbol name -> [(usr, moduleName, filePath)]) for all callable
+    /// symbols in the project. Module membership is derived from the symbol's definition
+    /// location within the Sources/ directory hierarchy.
+    private func callableSymbolsByName(
+        in swiftFiles: [String], session: IndexStoreSession
+    ) -> [String: [CallableEntry]] {
         let allSymbols = ConformanceQuery.symbolsInFiles(swiftFiles, in: session)
-        var symbolsByName: [String: [(usr: String, moduleName: String, filePath: String)]] = [:]
+        var symbolsByName: [String: [CallableEntry]] = [:]
         for (symbol, filePath) in allSymbols {
             guard isCallableSymbol(symbol) else { continue }
             let moduleName = moduleNameFromFilePath(filePath)
@@ -365,72 +398,92 @@ public struct ComplexityAnalyzer: QualityChecker, Sendable {
                 filePath: filePath
             ))
         }
+        return symbolsByName
+    }
 
-        // For each record, find call edges that cross module boundaries by
-        // querying the index for references (calls) to symbols in other modules.
+    /// The cross-module call edges attributed to one Pass 1 record.
+    private func crossModuleEdges(
+        from record: FunctionComplexityRecord,
+        symbolsByName: [String: [CallableEntry]],
+        complexityByKey: [String: Int],
+        session: IndexStoreSession
+    ) -> [CrossModuleCallEdge] {
+        let callerModule = record.moduleName
+
+        // Find the caller's USR by looking up symbols matching the function name
+        // in the caller's module.
+        let callerCandidates = symbolsByName[record.functionName] ?? []
+        let callerInfo = callerCandidates.first { $0.moduleName == callerModule }
+        guard let callerUSR = callerInfo?.usr else { return [] }
+
+        // Query all call sites from this function via the index.
+        let refs = ConformanceQuery.findReferences(
+            toUSR: callerUSR,
+            in: session,
+            roles: .containedBy
+        )
+        // Not used directly — instead, look at what this function calls by
+        // finding all symbols it references with a .call role.
+        _ = refs
+
+        // Approach: for each callable symbol in other modules, check if the
+        // caller references it. This is more reliable than trying to find
+        // outgoing calls from the caller's USR.
         var edges: [CrossModuleCallEdge] = []
-        for record in records {
-            let callerModule = record.moduleName
-            let callerKey = "\(callerModule).\(record.functionName)"
-
-            // Find the caller's USR by looking up symbols matching the function name
-            // in the caller's module.
-            let callerCandidates = symbolsByName[record.functionName] ?? []
-            let callerInfo = callerCandidates.first { $0.moduleName == callerModule }
-            guard let callerUSR = callerInfo?.usr else { continue }
-
-            // Query all call sites from this function via the index.
-            let refs = ConformanceQuery.findReferences(
-                toUSR: callerUSR,
-                in: session,
-                roles: .containedBy
-            )
-            // Not used directly — instead, look at what this function calls by
-            // finding all symbols it references with a .call role.
-            _ = refs
-
-            // Approach: for each callable symbol in other modules, check if the
-            // caller references it. This is more reliable than trying to find
-            // outgoing calls from the caller's USR.
-            for (calleeName, calleeEntries) in symbolsByName {
-                for calleeEntry in calleeEntries {
-                    guard calleeEntry.moduleName != callerModule else { continue }
-
-                    // Check if this callee is called from within the caller's file.
-                    let callRefs = ConformanceQuery.findReferences(
-                        toUSR: calleeEntry.usr,
-                        in: session,
-                        roles: .call
-                    )
-                    for ref in callRefs {
-                        let refModule = moduleNameFromFilePath(ref.filePath)
-                        guard refModule == callerModule else { continue }
-
-                        // Determine whether the call is inside a loop by checking
-                        // the record's complexity basis for call-graph amplification.
-                        let insideLoop = record.complexityBasis.contains { basis in
-                            if case .callGraphAmplification(let callee, _) = basis {
-                                return callee == calleeName
-                            }
-                            return false
-                        }
-
-                        let calleeCost = complexityByKey["\(calleeEntry.moduleName).\(calleeName)"] ?? 0
-
-                        edges.append(CrossModuleCallEdge(
-                            callerUSR: callerKey,
-                            calleeUSR: "\(calleeEntry.moduleName).\(calleeName)",
-                            calleeName: calleeName,
-                            calleeModule: calleeEntry.moduleName,
-                            calleeCognitiveComplexity: calleeCost,
-                            insideLoop: insideLoop,
-                            line: ref.line
-                        ))
-                    }
-                }
+        for (calleeName, calleeEntries) in symbolsByName {
+            for calleeEntry in calleeEntries {
+                guard calleeEntry.moduleName != callerModule else { continue }
+                edges.append(contentsOf: callEdges(
+                    from: record, to: calleeName, entry: calleeEntry,
+                    complexityByKey: complexityByKey, session: session))
             }
         }
+        return edges
+    }
 
+    /// One edge for each call to `calleeName`'s `entry` made from `record`'s module.
+    private func callEdges(
+        from record: FunctionComplexityRecord,
+        to calleeName: String,
+        entry calleeEntry: CallableEntry,
+        complexityByKey: [String: Int],
+        session: IndexStoreSession
+    ) -> [CrossModuleCallEdge] {
+        let callerModule = record.moduleName
+        let callerKey = "\(callerModule).\(record.functionName)"
+
+        // Check if this callee is called from within the caller's file.
+        let callRefs = ConformanceQuery.findReferences(
+            toUSR: calleeEntry.usr,
+            in: session,
+            roles: .call
+        )
+        var edges: [CrossModuleCallEdge] = []
+        for ref in callRefs {
+            let refModule = moduleNameFromFilePath(ref.filePath)
+            guard refModule == callerModule else { continue }
+
+            // Determine whether the call is inside a loop by checking
+            // the record's complexity basis for call-graph amplification.
+            let insideLoop = record.complexityBasis.contains { basis in
+                if case .callGraphAmplification(let callee, _) = basis {
+                    return callee == calleeName
+                }
+                return false
+            }
+
+            let calleeCost = complexityByKey["\(calleeEntry.moduleName).\(calleeName)"] ?? 0
+
+            edges.append(CrossModuleCallEdge(
+                callerUSR: callerKey,
+                calleeUSR: "\(calleeEntry.moduleName).\(calleeName)",
+                calleeName: calleeName,
+                calleeModule: calleeEntry.moduleName,
+                calleeCognitiveComplexity: calleeCost,
+                insideLoop: insideLoop,
+                line: ref.line
+            ))
+        }
         return edges
     }
 

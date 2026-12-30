@@ -536,44 +536,49 @@ private final class SafetyVisitor: SyntaxVisitor {
 
     // MARK: - Dangerous Function Calls
 
+    /// Splitting text into lines in a way that mishandles CRLF. See `newlineSplitKind`.
+    private func checkNewlineSplit(_ node: FunctionCallExprSyntax) {
+        guard let kind = newlineSplitKind(node) else { return }
+        let location = node.startLocation(converter: converter)
+        let line = location.line
+
+        if !isExempted(line: line, ruleId: "newline-split") {
+            diagnostics.append(Diagnostic(
+                severity: .error,
+                message: kind.message,
+                filePath: fileName,
+                lineNumber: line,
+                columnNumber: location.column,
+                ruleId: "newline-split",
+                suggestedFix: kind.suggestedFix
+            ))
+        }
+    }
+
+    /// C-style format string detection (handles both DeclReference and MemberAccess callees)
+    private func checkFormatString(_ node: FunctionCallExprSyntax) {
+        guard isCStyleFormatStringCall(node) else { return }
+        let location = node.startLocation(converter: converter)
+        let line = location.line
+
+        if isExempted(line: line, ruleId: "c-style-format-string") {
+            // Silenced, and recorded as silenced by `isExempted`.
+        } else {
+            diagnostics.append(Diagnostic(
+                severity: .error,
+                message: "C-style format string call detected. String(format:) bridges to the C printf ABI: %s expects a C string pointer (not Swift String) and will crash at runtime with SIGSEGV. Type errors are caught only at runtime.",
+                filePath: fileName,
+                lineNumber: line,
+                columnNumber: location.column,
+                ruleId: "c-style-format-string",
+                suggestedFix: "Use string interpolation \"\\(value)\", or value.formatted(), or value.formatted(.number.precision(.fractionLength(N))) for decimal places, or String.padding(toLength:withPad:startingAt:) for column alignment. See development-guidelines/00_CORE_RULES/01_CODING_RULES.md §3.7."
+            ))
+        }
+    }
+
     override func visit(_ node: FunctionCallExprSyntax) -> SyntaxVisitorContinueKind {
-        // Splitting text into lines in a way that mishandles CRLF. See `newlineSplitKind`.
-        if let kind = newlineSplitKind(node) {
-            let location = node.startLocation(converter: converter)
-            let line = location.line
-
-            if !isExempted(line: line, ruleId: "newline-split") {
-                diagnostics.append(Diagnostic(
-                    severity: .error,
-                    message: kind.message,
-                    filePath: fileName,
-                    lineNumber: line,
-                    columnNumber: location.column,
-                    ruleId: "newline-split",
-                    suggestedFix: kind.suggestedFix
-                ))
-            }
-        }
-
-        // C-style format string detection (handles both DeclReference and MemberAccess callees)
-        if isCStyleFormatStringCall(node) {
-            let location = node.startLocation(converter: converter)
-            let line = location.line
-
-            if isExempted(line: line, ruleId: "c-style-format-string") {
-                // Silenced, and recorded as silenced by `isExempted`.
-            } else {
-                diagnostics.append(Diagnostic(
-                    severity: .error,
-                    message: "C-style format string call detected. String(format:) bridges to the C printf ABI: %s expects a C string pointer (not Swift String) and will crash at runtime with SIGSEGV. Type errors are caught only at runtime.",
-                    filePath: fileName,
-                    lineNumber: line,
-                    columnNumber: location.column,
-                    ruleId: "c-style-format-string",
-                    suggestedFix: "Use string interpolation \"\\(value)\", or value.formatted(), or value.formatted(.number.precision(.fractionLength(N))) for decimal places, or String.padding(toLength:withPad:startingAt:) for column alignment. See development-guidelines/00_CORE_RULES/01_CODING_RULES.md §3.7."
-                ))
-            }
-        }
+        checkNewlineSplit(node)
+        checkFormatString(node)
 
         let functionName: String
 

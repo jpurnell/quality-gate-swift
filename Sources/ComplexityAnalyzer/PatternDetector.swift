@@ -82,33 +82,37 @@ private final class PatternVisitor: SyntaxVisitor {
 
     override func visit(_ node: VariableDeclSyntax) -> SyntaxVisitorContinueKind {
         for binding in node.bindings {
-            if let pattern = binding.pattern.as(IdentifierPatternSyntax.self) {
-                let name = pattern.identifier.text
+            guard let pattern = binding.pattern.as(IdentifierPatternSyntax.self) else { continue }
+            let name = pattern.identifier.text
 
-                if isStringInitializer(binding.initializer) {
-                    stringVars.insert(name)
-                }
-                if let typeAnnotation = binding.typeAnnotation {
-                    let typeText = typeAnnotation.type.description.trimmingCharacters(in: .whitespaces)
-                    if typeText == "String" {
-                        stringVars.insert(name)
-                    }
-                    if typeText.hasPrefix("Set<") || typeText == "Set" {
-                        setVars.insert(name)
-                    }
-                    if typeText.hasPrefix("[") || typeText.hasPrefix("Array<") {
-                        arrayVars.insert(name)
-                    }
-                }
-                if isSetInitializer(binding.initializer) {
-                    setVars.insert(name)
-                }
-                if isArrayInitializer(binding.initializer) {
-                    arrayVars.insert(name)
-                }
+            if isStringInitializer(binding.initializer) {
+                stringVars.insert(name)
+            }
+            if let typeAnnotation = binding.typeAnnotation {
+                let typeText = typeAnnotation.type.description.trimmingCharacters(in: .whitespaces)
+                trackDeclaredType(typeText, of: name)
+            }
+            if isSetInitializer(binding.initializer) {
+                setVars.insert(name)
+            }
+            if isArrayInitializer(binding.initializer) {
+                arrayVars.insert(name)
             }
         }
         return .visitChildren
+    }
+
+    /// Records `name` as a string, set or array variable when its written type says so.
+    private func trackDeclaredType(_ typeText: String, of name: String) {
+        if typeText == "String" {
+            stringVars.insert(name)
+        }
+        if typeText.hasPrefix("Set<") || typeText == "Set" {
+            setVars.insert(name)
+        }
+        if typeText.hasPrefix("[") || typeText.hasPrefix("Array<") {
+            arrayVars.insert(name)
+        }
     }
 
     // MARK: - Loop entry

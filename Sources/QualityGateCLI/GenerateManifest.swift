@@ -29,26 +29,7 @@ struct GenerateManifest: AsyncParsableCommand {
         }
 
         // Discover project directories under telemetry/
-        let projectDirs: [String]
-        do {
-            projectDirs = try fm.contentsOfDirectory(atPath: telemetryDir) // SAFETY: reads configured corpus
-                .filter { name in
-                    var isDir: ObjCBool = false
-                    let childPath = URL(fileURLWithPath: telemetryDir)
-                        .appendingPathComponent(name).standardized.path
-                    guard RunEnvironment.path(
-                        URL(fileURLWithPath: childPath), isInside: URL(fileURLWithPath: telemetryDir)
-                    ) else { return false }
-                    return fm.fileExists(
-                        atPath: childPath,
-                        isDirectory: &isDir
-                    ) && isDir.boolValue
-                }
-                .sorted()
-        } catch {
-            print("[generate-manifest] Error: Cannot read telemetry directory: \(error.localizedDescription)")
-            throw ExitCode(1)
-        }
+        let projectDirs = try Self.projectDirectories(in: telemetryDir)
 
         guard !projectDirs.isEmpty else {
             print("[generate-manifest] Error: No project directories found in \(telemetryDir)")
@@ -61,24 +42,7 @@ struct GenerateManifest: AsyncParsableCommand {
 
         // Load existing manifest if present
         let manifestURL = URL(fileURLWithPath: "\(corpusPath)/manifest.yml")
-        let existingManifest: CorpusManifest?
-        if fm.fileExists(atPath: manifestURL.path) { // SAFETY: read-only check on configured path
-            do {
-                existingManifest = try CorpusManifest.load(from: manifestURL)
-                if verbose {
-                    print("[generate-manifest] Loaded existing manifest with \(existingManifest?.projects.count ?? 0) project(s) and \(existingManifest?.groups.count ?? 0) group(s)")
-                }
-            } catch {
-                Self.logger.warning("Cannot parse existing manifest, starting fresh: \(error.localizedDescription, privacy: .public)")
-                print("[generate-manifest] Warning: Cannot parse existing manifest, starting fresh: \(error.localizedDescription)")
-                existingManifest = nil
-            }
-        } else {
-            existingManifest = nil
-            if verbose {
-                print("[generate-manifest] No existing manifest found, creating new one")
-            }
-        }
+        let existingManifest = loadExistingManifest(at: manifestURL)
 
         // Build the output YAML
         let yaml = buildManifestYAML(
@@ -100,6 +64,52 @@ struct GenerateManifest: AsyncParsableCommand {
         print("[generate-manifest]   \(groupCount) group(s) preserved")
     }
 
+    /// The project directories directly under `telemetryDir`, sorted; a child that resolves
+    /// outside it is not one.
+    private static func projectDirectories(in telemetryDir: String) throws -> [String] {
+        let fm = FileManager.default
+        do {
+            return try fm.contentsOfDirectory(atPath: telemetryDir) // SAFETY: reads configured corpus
+                .filter { name in
+                    var isDir: ObjCBool = false
+                    let childPath = URL(fileURLWithPath: telemetryDir)
+                        .appendingPathComponent(name).standardized.path
+                    guard RunEnvironment.path(
+                        URL(fileURLWithPath: childPath), isInside: URL(fileURLWithPath: telemetryDir)
+                    ) else { return false }
+                    return fm.fileExists(
+                        atPath: childPath,
+                        isDirectory: &isDir
+                    ) && isDir.boolValue
+                }
+                .sorted()
+        } catch {
+            print("[generate-manifest] Error: Cannot read telemetry directory: \(error.localizedDescription)")
+            throw ExitCode(1)
+        }
+    }
+
+    /// The manifest already at `manifestURL`, or `nil` when there is none or it cannot be parsed.
+    private func loadExistingManifest(at manifestURL: URL) -> CorpusManifest? {
+        guard FileManager.default.fileExists(atPath: manifestURL.path) else { // SAFETY: read-only check on configured path
+            if verbose {
+                print("[generate-manifest] No existing manifest found, creating new one")
+            }
+            return nil
+        }
+        do {
+            let existingManifest = try CorpusManifest.load(from: manifestURL)
+            if verbose {
+                print("[generate-manifest] Loaded existing manifest with \(existingManifest.projects.count) project(s) and \(existingManifest.groups.count) group(s)")
+            }
+            return existingManifest
+        } catch {
+            Self.logger.warning("Cannot parse existing manifest, starting fresh: \(error.localizedDescription, privacy: .public)")
+            print("[generate-manifest] Warning: Cannot parse existing manifest, starting fresh: \(error.localizedDescription)")
+            return nil
+        }
+    }
+
     /// Builds a human-readable YAML string for the manifest.
     ///
     /// - Parameters:
@@ -114,42 +124,55 @@ struct GenerateManifest: AsyncParsableCommand {
         lines.append("projects:")
 
         for project in projects.sorted() {
-            let entry = existingManifest?.projects[project]
-            let lifecycle = entry?.lifecycle.rawValue ?? "active"
-            let changedAt = entry?.changedAt ?? Date()
-            lines.append("  \(project):")
-            lines.append("    lifecycle: \(lifecycle)")
-            lines.append("    changedAt: \(iso8601String(changedAt))")
-            if let reason = entry?.reason {
-                lines.append("    reason: \"\(reason)\"")
-            }
-            if let tierOverride = entry?.tierOverride {
-                lines.append("    tierOverride: \(tierOverride.rawValue)")
-            }
+            lines.append(contentsOf: projectLines(project, entry: existingManifest?.projects[project]))
         }
 
         lines.append("")
         lines.append("groups:")
-
-        let existingGroups = existingManifest?.groups ?? [:]
-        if existingGroups.isEmpty {
-            lines.append("  # Add groups here. Example:")
-            lines.append("  # MyProject:")
-            lines.append("  #   - MyProject")
-            lines.append("  #   - MyProjectUI")
-            lines.append("  #   - MyProjectTests")
-        } else {
-            for groupName in existingGroups.keys.sorted() {
-                let members = existingGroups[groupName] ?? []
-                lines.append("  \(groupName):")
-                for member in members.sorted() {
-                    lines.append("    - \(member)")
-                }
-            }
-        }
+        lines.append(contentsOf: Self.groupLines(existingManifest?.groups ?? [:]))
 
         lines.append("")
         return lines.joined(separator: "\n")
+    }
+
+    /// The YAML lines for one project, keeping what its existing entry recorded.
+    private func projectLines(_ project: String, entry: CorpusManifestEntry?) -> [String] {
+        let lifecycle = entry?.lifecycle.rawValue ?? "active"
+        let changedAt = entry?.changedAt ?? Date()
+        var lines = [
+            "  \(project):",
+            "    lifecycle: \(lifecycle)",
+            "    changedAt: \(iso8601String(changedAt))",
+        ]
+        if let reason = entry?.reason {
+            lines.append("    reason: \"\(reason)\"")
+        }
+        if let tierOverride = entry?.tierOverride {
+            lines.append("    tierOverride: \(tierOverride.rawValue)")
+        }
+        return lines
+    }
+
+    /// The YAML lines under `groups:` — the existing groups, or an example when there are none.
+    private static func groupLines(_ existingGroups: [String: [String]]) -> [String] {
+        guard !existingGroups.isEmpty else {
+            return [
+                "  # Add groups here. Example:",
+                "  # MyProject:",
+                "  #   - MyProject",
+                "  #   - MyProjectUI",
+                "  #   - MyProjectTests",
+            ]
+        }
+        var lines: [String] = []
+        for groupName in existingGroups.keys.sorted() {
+            let members = existingGroups[groupName] ?? []
+            lines.append("  \(groupName):")
+            for member in members.sorted() {
+                lines.append("    - \(member)")
+            }
+        }
+        return lines
     }
 
     /// Formats a date as an ISO 8601 string.

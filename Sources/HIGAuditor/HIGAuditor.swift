@@ -168,44 +168,54 @@ public struct HIGAuditor: FixableChecker, Sendable {
                 continue
             }
 
-            var source: String
-            do {
-                source = try String(contentsOfFile: filePath, encoding: .utf8)
-            } catch {
-                Self.logger.warning("File unreadable during fix pass: \(filePath, privacy: .public): \(error.localizedDescription, privacy: .public)")
-                unfixed.append(contentsOf: fileDiagnostics)
-                continue
-            }
-
-            var linesChanged = 0
-            var sourceModified = false
-
-            for diagnostic in fileDiagnostics.sorted(by: { ($0.lineNumber ?? 0) > ($1.lineNumber ?? 0) }) {
-                guard let ruleId = diagnostic.ruleId else {
-                    unfixed.append(diagnostic)
-                    continue
-                }
-
-                let fixed = applyFix(ruleId: ruleId, source: &source, diagnostic: diagnostic)
-                if fixed {
-                    linesChanged += 1
-                    sourceModified = true
-                } else {
-                    unfixed.append(diagnostic)
-                }
-            }
-
-            if sourceModified {
-                try source.write(toFile: filePath, atomically: true, encoding: .utf8)
-                modifications.append(FileModification(
-                    filePath: filePath,
-                    description: "Applied HIG auto-fixes",
-                    linesChanged: linesChanged
-                ))
-            }
+            let outcome = try fixFile(filePath, diagnostics: fileDiagnostics)
+            unfixed.append(contentsOf: outcome.unfixed)
+            if let modification = outcome.modification { modifications.append(modification) }
         }
 
         return FixResult(modifications: modifications, unfixed: unfixed)
+    }
+
+    /// Applies the fixes for one file's diagnostics, last line first, and writes the file if
+    /// any applied.
+    private func fixFile(
+        _ filePath: String, diagnostics fileDiagnostics: [Diagnostic]
+    ) throws -> (modification: FileModification?, unfixed: [Diagnostic]) {
+        var unfixed: [Diagnostic] = []
+        var source: String
+        do {
+            source = try String(contentsOfFile: filePath, encoding: .utf8)
+        } catch {
+            Self.logger.warning("File unreadable during fix pass: \(filePath, privacy: .public): \(error.localizedDescription, privacy: .public)")
+            return (nil, fileDiagnostics)
+        }
+
+        var linesChanged = 0
+        var sourceModified = false
+
+        for diagnostic in fileDiagnostics.sorted(by: { ($0.lineNumber ?? 0) > ($1.lineNumber ?? 0) }) {
+            guard let ruleId = diagnostic.ruleId else {
+                unfixed.append(diagnostic)
+                continue
+            }
+
+            let fixed = applyFix(ruleId: ruleId, source: &source, diagnostic: diagnostic)
+            if fixed {
+                linesChanged += 1
+                sourceModified = true
+            } else {
+                unfixed.append(diagnostic)
+            }
+        }
+
+        guard sourceModified else { return (nil, unfixed) }
+        try source.write(toFile: filePath, atomically: true, encoding: .utf8)
+        let modification = FileModification(
+            filePath: filePath,
+            description: "Applied HIG auto-fixes",
+            linesChanged: linesChanged
+        )
+        return (modification, unfixed)
     }
 
     // MARK: - Public API for Testing

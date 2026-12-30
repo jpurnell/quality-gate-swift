@@ -114,67 +114,18 @@ public struct GPUSafetyAuditor: QualityChecker, Sendable {
         // files the author deliberately excluded.
         let manifest = SourceFileReader.read(root + "/Package.swift", checker: "gpu-safety") ?? ""
 
-        var diagnostics: [Diagnostic] = []
-        var metalFileCount = 0
-        var embeddedCount = 0
-        var kernelCount = 0
-        var deadFileCount = 0
+        var tally = ShaderTally()
 
         let walker = FileTreeWalker(root: root)
         for entry in walker {
             let relative = entry.relativePath
-            if relative.contains(".build/") || relative.contains(".git/") { continue }
-            // A kernel inside a test file is an *input* to a test, not a shader the
-            // program dispatches. This checker's own fixtures are deliberately
-            // unbounded kernels; auditing them would make the suite that proves the
-            // rule work into eight permanent errors, and the fix would be to stop
-            // testing the rule.
-            if relative.hasPrefix("Tests/") || relative.contains("/Tests/") { continue }
-            if isExcluded(relativePath: relative, patterns: excludePatterns) { continue }
+            if isSkipped(relativePath: relative, excludePatterns: excludePatterns) { continue }
             let fullPath = root + "/" + relative
 
             if relative.hasSuffix(".metal") {
-                metalFileCount += 1
-                guard let text = SourceFileReader.read(fullPath, checker: "gpu-safety") else {
-                    continue
-                }
-                let excluded = ShaderSourceLocator.isExcluded(
-                    metalPath: relative, manifest: manifest)
-                if excluded {
-                    deadFileCount += 1
-                    diagnostics.append(Diagnostic(
-                        severity: .note,
-                        message: """
-                            `\(relative)` is excluded from every target, so nothing compiles it. \
-                            Any kernel here is dead code — and if a dispatch resolves these \
-                            function names at runtime it cannot find them.
-                            """,
-                        filePath: fullPath,
-                        lineNumber: 1,
-                        ruleId: "gpu.dead-shader-file"))
-                }
-                let kernels = MetalKernelParser.kernels(
-                    in: text,
-                    source: .metalFile(path: fullPath, excludedFromTarget: excluded))
-                kernelCount += kernels.count
-                // A finding in a file nothing compiles is a statement about dead
-                // code; reporting it as a defect in the program would be false.
-                if !excluded {
-                    diagnostics.append(contentsOf: kernels.flatMap(KernelBoundsRule.diagnose))
-                }
+                tally.scanMetalFile(relative: relative, fullPath: fullPath, manifest: manifest)
             } else if relative.hasSuffix(".swift") {
-                guard let text = SourceFileReader.read(fullPath, checker: "gpu-safety") else {
-                    continue
-                }
-                diagnostics.append(contentsOf: DispatchRules.diagnose(
-                    swiftSource: text, path: fullPath))
-                for located in ShaderSourceLocator.embeddedShaders(in: text, path: fullPath) {
-                    embeddedCount += 1
-                    let kernels = MetalKernelParser.kernels(
-                        in: located.text, source: located.source)
-                    kernelCount += kernels.count
-                    diagnostics.append(contentsOf: kernels.flatMap(KernelBoundsRule.diagnose))
-                }
+                tally.scanSwiftFile(fullPath: fullPath)
             }
         }
 
@@ -183,18 +134,92 @@ public struct GPUSafetyAuditor: QualityChecker, Sendable {
                 diagnostics: [],
                 coverageLine: "shaders: could not read \(root) — nothing examined")
         }
-        let sorted = diagnostics.sorted {
+        let sorted = tally.diagnostics.sorted {
             ($0.filePath ?? "", $0.lineNumber ?? 0) < ($1.filePath ?? "", $1.lineNumber ?? 0)
         }
         // A directory the walk could not open hides whatever shaders it holds; the count says
         // the totals above are a floor, not a census.
-        let unreadable = walker.unreadableDirectories.count
-        let coverage = "shaders: \(metalFileCount) .metal file(s)"
-            + " · \(embeddedCount) embedded literal(s)"
-            + " · \(kernelCount) kernel(s) examined"
-            + (deadFileCount > 0 ? " · \(deadFileCount) excluded from every target" : "")
-            + (unreadable > 0 ? " · \(unreadable) unreadable director(ies) not examined" : "")
-        return Scan(diagnostics: sorted, coverageLine: coverage)
+        return Scan(
+            diagnostics: sorted,
+            coverageLine: tally.coverageLine(unreadable: walker.unreadableDirectories.count))
+    }
+
+    /// Paths the scan never reads: build and VCS directories, tests, and configured exclusions.
+    private static func isSkipped(relativePath relative: String, excludePatterns: [String]) -> Bool {
+        if relative.contains(".build/") || relative.contains(".git/") { return true }
+        // A kernel inside a test file is an *input* to a test, not a shader the
+        // program dispatches. This checker's own fixtures are deliberately
+        // unbounded kernels; auditing them would make the suite that proves the
+        // rule work into eight permanent errors, and the fix would be to stop
+        // testing the rule.
+        if relative.hasPrefix("Tests/") || relative.contains("/Tests/") { return true }
+        return isExcluded(relativePath: relative, patterns: excludePatterns)
+    }
+
+    /// What one scan has found and counted so far.
+    private struct ShaderTally {
+        var diagnostics: [Diagnostic] = []
+        var metalFileCount = 0
+        var embeddedCount = 0
+        var kernelCount = 0
+        var deadFileCount = 0
+
+        /// A `.metal` file: its kernels, unless no target compiles it, in which case a note.
+        mutating func scanMetalFile(relative: String, fullPath: String, manifest: String) {
+            metalFileCount += 1
+            guard let text = SourceFileReader.read(fullPath, checker: "gpu-safety") else {
+                return
+            }
+            let excluded = ShaderSourceLocator.isExcluded(
+                metalPath: relative, manifest: manifest)
+            if excluded {
+                deadFileCount += 1
+                diagnostics.append(Diagnostic(
+                    severity: .note,
+                    message: """
+                        `\(relative)` is excluded from every target, so nothing compiles it. \
+                        Any kernel here is dead code — and if a dispatch resolves these \
+                        function names at runtime it cannot find them.
+                        """,
+                    filePath: fullPath,
+                    lineNumber: 1,
+                    ruleId: "gpu.dead-shader-file"))
+            }
+            let kernels = MetalKernelParser.kernels(
+                in: text,
+                source: .metalFile(path: fullPath, excludedFromTarget: excluded))
+            kernelCount += kernels.count
+            // A finding in a file nothing compiles is a statement about dead
+            // code; reporting it as a defect in the program would be false.
+            if !excluded {
+                diagnostics.append(contentsOf: kernels.flatMap(KernelBoundsRule.diagnose))
+            }
+        }
+
+        /// A Swift file: its dispatch sites, and the kernels in any embedded shader source.
+        mutating func scanSwiftFile(fullPath: String) {
+            guard let text = SourceFileReader.read(fullPath, checker: "gpu-safety") else {
+                return
+            }
+            diagnostics.append(contentsOf: DispatchRules.diagnose(
+                swiftSource: text, path: fullPath))
+            for located in ShaderSourceLocator.embeddedShaders(in: text, path: fullPath) {
+                embeddedCount += 1
+                let kernels = MetalKernelParser.kernels(
+                    in: located.text, source: located.source)
+                kernelCount += kernels.count
+                diagnostics.append(contentsOf: kernels.flatMap(KernelBoundsRule.diagnose))
+            }
+        }
+
+        /// The coverage statement printed on every run.
+        func coverageLine(unreadable: Int) -> String {
+            "shaders: \(metalFileCount) .metal file(s)"
+                + " · \(embeddedCount) embedded literal(s)"
+                + " · \(kernelCount) kernel(s) examined"
+                + (deadFileCount > 0 ? " · \(deadFileCount) excluded from every target" : "")
+                + (unreadable > 0 ? " · \(unreadable) unreadable director(ies) not examined" : "")
+        }
     }
 
     /// Whether `relativePath` matches any configured exclude pattern.

@@ -138,11 +138,7 @@ public enum SecurityValueSite {
             return call.calledExpression.id == node.id ? parent : nil
         }
         if let member = parent.as(MemberAccessExprSyntax.self) {
-            guard member.base?.id == node.id, peelMembers.contains(member.declName.baseName.text) else { return nil }
-            if let call = member.parent?.as(FunctionCallExprSyntax.self), call.calledExpression.id == member.id {
-                return Syntax(call)
-            }
-            return parent
+            return memberParent(member, of: node)
         }
         if let labeled = parent.as(LabeledExprSyntax.self) {
             return argumentParent(labeled)
@@ -159,6 +155,15 @@ public enum SecurityValueSite {
             return dictionary
         }
         return nil
+    }
+
+    /// A peeled member of `node` climbs to the member, or to the call of it.
+    private static func memberParent(_ member: MemberAccessExprSyntax, of node: Syntax) -> Syntax? {
+        guard member.base?.id == node.id, peelMembers.contains(member.declName.baseName.text) else { return nil }
+        if let call = member.parent?.as(FunctionCallExprSyntax.self), call.calledExpression.id == member.id {
+            return Syntax(call)
+        }
+        return Syntax(member)
     }
 
     /// A tuple, interpolation or conversion argument climbs to its expression; anything else stops.
@@ -324,14 +329,7 @@ public enum SecurityValueSite {
     static func leaves(of node: Syntax, depth: Int = maximumHops, isLeaf: (Syntax) -> Bool) -> [Syntax] {
         if isLeaf(node) { return [node] }
         func recurse(_ child: Syntax) -> [Syntax] { leaves(of: child, depth: depth, isLeaf: isLeaf) }
-        if let expression = node.as(TryExprSyntax.self) { return recurse(Syntax(expression.expression)) }
-        if let expression = node.as(AwaitExprSyntax.self) { return recurse(Syntax(expression.expression)) }
-        if let expression = node.as(ForceUnwrapExprSyntax.self) { return recurse(Syntax(expression.expression)) }
-        if let expression = node.as(PrefixOperatorExprSyntax.self) { return recurse(Syntax(expression.expression)) }
-        if let tuple = node.as(TupleExprSyntax.self), tuple.elements.count == 1,
-           let only = tuple.elements.first, only.label == nil {
-            return recurse(Syntax(only.expression))
-        }
+        if let inner = wrapped(node) { return recurse(inner) }
         if let literal = node.as(StringLiteralExprSyntax.self) {
             let segments = literal.segments.compactMap { $0.as(ExpressionSegmentSyntax.self) }
             guard !segments.isEmpty else { return [node] }
@@ -355,6 +353,19 @@ public enum SecurityValueSite {
             return leaves(of: Syntax(initialiser), depth: depth - 1, isLeaf: isLeaf)
         }
         return [node]
+    }
+
+    /// What `try`, `await`, `!`, a prefix operator or an unlabelled one-element tuple wraps.
+    private static func wrapped(_ node: Syntax) -> Syntax? {
+        if let expression = node.as(TryExprSyntax.self) { return Syntax(expression.expression) }
+        if let expression = node.as(AwaitExprSyntax.self) { return Syntax(expression.expression) }
+        if let expression = node.as(ForceUnwrapExprSyntax.self) { return Syntax(expression.expression) }
+        if let expression = node.as(PrefixOperatorExprSyntax.self) { return Syntax(expression.expression) }
+        if let tuple = node.as(TupleExprSyntax.self), tuple.elements.count == 1,
+           let only = tuple.elements.first, only.label == nil {
+            return Syntax(only.expression)
+        }
+        return nil
     }
 
     private static func callLeaves(_ call: FunctionCallExprSyntax, recurse: (Syntax) -> [Syntax]) -> [Syntax]? {

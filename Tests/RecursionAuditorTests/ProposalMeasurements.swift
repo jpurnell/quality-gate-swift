@@ -44,28 +44,33 @@ struct ProposalMeasurements {
         while let r = s.range(of: "Self.") { s.replaceSubrange(r, with: "") }
         var changed = true
         while changed {
-            changed = false
-            for (open, close, sep) in [("Array<", ">", ""), ("Optional<", ">", "")] {
-                if let r = s.range(of: open), let end = matchingAngle(s, from: r.upperBound) {
-                    let inner = String(s[r.upperBound..<end])
-                    let replacement = open.hasPrefix("Array") ? "[\(inner)]" : "\(inner)?"
-                    s.replaceSubrange(r.lowerBound..<s.index(after: end), with: replacement)
-                    changed = true
-                    _ = close; _ = sep
-                    break
-                }
-            }
-            if let r = s.range(of: "Dictionary<"), let end = matchingAngle(s, from: r.upperBound) {
-                let inner = String(s[r.upperBound..<end])
-                if let comma = topLevelComma(inner) {
-                    let k = String(inner[inner.startIndex..<comma])
-                    let v = String(inner[inner.index(after: comma)...])
-                    s.replaceSubrange(r.lowerBound..<s.index(after: end), with: "[\(k):\(v)]")
-                    changed = true
-                }
-            }
+            changed = rewriteArrayOrOptional(&s)
+            if rewriteDictionary(&s) { changed = true }
         }
         return s
+    }
+
+    /// Rewrites the first `Array<T>` as `[T]`, or failing that the first `Optional<T>` as `T?`.
+    static func rewriteArrayOrOptional(_ s: inout String) -> Bool {
+        for open in ["Array<", "Optional<"] {
+            guard let r = s.range(of: open), let end = matchingAngle(s, from: r.upperBound) else { continue }
+            let inner = String(s[r.upperBound..<end])
+            let replacement = open.hasPrefix("Array") ? "[\(inner)]" : "\(inner)?"
+            s.replaceSubrange(r.lowerBound..<s.index(after: end), with: replacement)
+            return true
+        }
+        return false
+    }
+
+    /// Rewrites the first `Dictionary<K, V>` as `[K:V]`.
+    static func rewriteDictionary(_ s: inout String) -> Bool {
+        guard let r = s.range(of: "Dictionary<"), let end = matchingAngle(s, from: r.upperBound) else { return false }
+        let inner = String(s[r.upperBound..<end])
+        guard let comma = topLevelComma(inner) else { return false }
+        let k = String(inner[inner.startIndex..<comma])
+        let v = String(inner[inner.index(after: comma)...])
+        s.replaceSubrange(r.lowerBound..<s.index(after: end), with: "[\(k):\(v)]")
+        return true
     }
 
     static func matchingAngle(_ s: String, from: String.Index) -> String.Index? {
@@ -122,36 +127,9 @@ struct ProposalMeasurements {
         var examples: [String] = []
 
         for pkg in Self.packages {
-            let files = Self.swiftFiles(in: pkg)
-            guard !files.isEmpty else { continue }
-            var requirements: [String: Set<Disc>] = [:]
-            var defaults: [String: Set<Disc>] = [:]
-            var protocolNames = Set<String>()
-
-            var trees: [(URL, SourceFileSyntax)] = []
-            for f in files {
-                guard let text = try? String(contentsOf: f, encoding: .utf8) else { continue }
-                trees.append((f, Parser.parse(source: text)))
-            }
-            for (_, tree) in trees {
-                for p in ProtocolFinder.find(tree) { protocolNames.insert(p) }
-            }
-            for (_, tree) in trees {
-                let c = DeclCollector(protocolNames: protocolNames)
-                c.walk(tree)
-                for (k, v) in c.requirements { requirements[k, default: []].formUnion(v) }
-                for (k, v) in c.defaults { defaults[k, default: []].formUnion(v) }
-            }
-            for (key, reqDiscs) in requirements {
-                guard let defDiscs = defaults[key] else { continue }
-                totalPairs += 1
-                if reqDiscs.isDisjoint(with: defDiscs) {
-                    mismatched += 1
-                    if examples.count < 12 {
-                        examples.append("  \(pkg): \(key)\n      req: \(reqDiscs.first.map(Self.describe) ?? "?")\n      def: \(defDiscs.first.map(Self.describe) ?? "?")")
-                    }
-                }
-            }
+            let (pairs, disagreeing) = Self.measurePairs(in: pkg, examples: &examples)
+            totalPairs += pairs
+            mismatched += disagreeing
         }
 
         print("=== M2: requirement/default pairs ===")
@@ -169,6 +147,50 @@ struct ProposalMeasurements {
         // §15's claim, pinned: after normalization, every remaining disagreement is a
         // genuinely distinct overload rather than a spelling difference. Measured 5 of 229.
         #expect(mismatched * 20 <= totalPairs, "normalization regressed beyond 5% of pairs")
+    }
+
+    /// The requirement/default pairs of one package, and how many of them disagree.
+    /// Appends examples of disagreement until twelve have been collected.
+    static func measurePairs(in pkg: String, examples: inout [String]) -> (pairs: Int, mismatched: Int) {
+        let files = swiftFiles(in: pkg)
+        guard !files.isEmpty else { return (0, 0) }
+        let (requirements, defaults) = collectDeclarations(in: files)
+        var pairs = 0, mismatched = 0
+        for (key, reqDiscs) in requirements {
+            guard let defDiscs = defaults[key] else { continue }
+            pairs += 1
+            guard reqDiscs.isDisjoint(with: defDiscs) else { continue }
+            mismatched += 1
+            if examples.count < 12 {
+                examples.append("  \(pkg): \(key)\n      req: \(reqDiscs.first.map(Self.describe) ?? "?")\n      def: \(defDiscs.first.map(Self.describe) ?? "?")")
+            }
+        }
+        return (pairs, mismatched)
+    }
+
+    /// Protocol requirements and protocol-extension defaults across a package's files.
+    static func collectDeclarations(
+        in files: [URL]
+    ) -> (requirements: [String: Set<Disc>], defaults: [String: Set<Disc>]) {
+        var requirements: [String: Set<Disc>] = [:]
+        var defaults: [String: Set<Disc>] = [:]
+        var protocolNames = Set<String>()
+
+        var trees: [(URL, SourceFileSyntax)] = []
+        for f in files {
+            guard let text = try? String(contentsOf: f, encoding: .utf8) else { continue }
+            trees.append((f, Parser.parse(source: text)))
+        }
+        for (_, tree) in trees {
+            for p in ProtocolFinder.find(tree) { protocolNames.insert(p) }
+        }
+        for (_, tree) in trees {
+            let c = DeclCollector(protocolNames: protocolNames)
+            c.walk(tree)
+            for (k, v) in c.requirements { requirements[k, default: []].formUnion(v) }
+            for (k, v) in c.defaults { defaults[k, default: []].formUnion(v) }
+        }
+        return (requirements, defaults)
     }
 
     static func describe(_ d: Disc) -> String {

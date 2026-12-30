@@ -76,34 +76,42 @@ public struct ArchitectureExtractor: MemoryExtractor, Sendable {
             // Extract internal dependencies (quoted strings in dependencies: [...])
             var deps: [String] = []
             if match.numberOfRanges >= 4 {
-                let rest = nsSource.substring(with: match.range(at: 3))
-                if let depsRange = rest.range(of: #"dependencies:\s*\["#, options: .regularExpression) {
-                    let afterDeps = rest[depsRange.upperBound...]
-                    // Find simple string deps like "CoreModule"
-                    let depPattern = #""([^"]+)""#
-                    let depRegex: NSRegularExpression
-                    do {
-                        depRegex = try NSRegularExpression(pattern: depPattern)
-                    } catch {
-                        Self.logger.warning("Failed to compile dependency regex: \(error.localizedDescription, privacy: .public)")
-                        continue
-                    }
-                    let nsRest = String(afterDeps) as NSString
-                    let depMatches = depRegex.matches(
-                        in: String(afterDeps),
-                        range: NSRange(location: 0, length: nsRest.length)
-                    )
-                    for depMatch in depMatches {
-                        guard depMatch.numberOfRanges >= 2 else { continue }
-                        let dep = nsRest.substring(with: depMatch.range(at: 1))
-                        deps.append(dep)
-                    }
-                }
+                // A dependency regex that does not compile skips the target.
+                guard let found = internalDependencies(in: nsSource.substring(with: match.range(at: 3))) else { continue }
+                deps = found
             }
 
             results.append(TargetInfo(name: name, deps: deps))
         }
 
         return results
+    }
+
+    /// The quoted names in the `dependencies: [...]` of a target's remaining arguments; empty when it has none, `nil`
+    /// (logged) when the dependency pattern does not compile.
+    private func internalDependencies(in rest: String) -> [String]? {
+        guard let depsRange = rest.range(of: #"dependencies:\s*\["#, options: .regularExpression) else { return [] }
+        let afterDeps = rest[depsRange.upperBound...]
+        // Find simple string deps like "CoreModule"
+        let depPattern = #""([^"]+)""#
+        let depRegex: NSRegularExpression
+        do {
+            depRegex = try NSRegularExpression(pattern: depPattern)
+        } catch {
+            Self.logger.warning("Failed to compile dependency regex: \(error.localizedDescription, privacy: .public)")
+            return nil
+        }
+        let nsRest = String(afterDeps) as NSString
+        let depMatches = depRegex.matches(
+            in: String(afterDeps),
+            range: NSRange(location: 0, length: nsRest.length)
+        )
+        var deps: [String] = []
+        for depMatch in depMatches {
+            guard depMatch.numberOfRanges >= 2 else { continue }
+            let dep = nsRest.substring(with: depMatch.range(at: 1))
+            deps.append(dep)
+        }
+        return deps
     }
 }

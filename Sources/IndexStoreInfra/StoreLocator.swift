@@ -294,36 +294,45 @@ public enum StoreLocator {
             guard fm.fileExists(atPath: store.path) else { continue } // SAFETY: CLI tool checks local index store path
 
             let infoPlist = entryDir.appendingPathComponent("info.plist")
-            do {
-                let data = try Data(contentsOf: infoPlist)
-                let plist: Any
-                do {
-                    plist = try PropertyListSerialization.propertyList(from: data, options: [], format: nil)
-                } catch {
-                    logger.warning("Malformed plist at \(infoPlist.path, privacy: .public): \(error.localizedDescription, privacy: .public)")
-                    plist = [:] as [String: Any]
-                }
-                if let dict = plist as? [String: Any],
-                   let ws = dict["WorkspacePath"] as? String {
-                    let canonicalWS = URL(fileURLWithPath: ws).resolvingSymlinksInPath().path
-                    let canonicalProj = projectPath.resolvingSymlinksInPath().path
-                    if canonicalWS != canonicalProj { continue }
-                }
-            } catch {
-                logger.warning("Could not read info.plist at \(infoPlist.path, privacy: .public): \(error.localizedDescription, privacy: .public)")
-            }
-
-            let mtime: Date
-            do {
-                let attrs = try fm.attributesOfItem(atPath: store.path) // SAFETY: CLI tool reads local index store attributes
-                mtime = (attrs[.modificationDate] as? Date) ?? .distantPast
-            } catch {
-                logger.warning("Could not read attributes for \(store.path, privacy: .public): \(error.localizedDescription, privacy: .public)")
-                mtime = .distantPast
-            }
-            matches.append((store, mtime))
+            if recordsOtherWorkspace(infoPlist: infoPlist, projectPath: projectPath) { continue }
+            matches.append((store, storeModificationDate(store)))
         }
         return matches.max(by: { $0.1 < $1.1 })?.0
+    }
+
+    /// Whether a DerivedData entry's `info.plist` names a workspace other than `projectPath`.
+    ///
+    /// An unreadable or malformed plist names none, and is logged.
+    private static func recordsOtherWorkspace(infoPlist: URL, projectPath: URL) -> Bool {
+        do {
+            let data = try Data(contentsOf: infoPlist)
+            let plist: Any
+            do {
+                plist = try PropertyListSerialization.propertyList(from: data, options: [], format: nil)
+            } catch {
+                logger.warning("Malformed plist at \(infoPlist.path, privacy: .public): \(error.localizedDescription, privacy: .public)")
+                plist = [:] as [String: Any]
+            }
+            guard let dict = plist as? [String: Any],
+                  let ws = dict["WorkspacePath"] as? String else { return false }
+            let canonicalWS = URL(fileURLWithPath: ws).resolvingSymlinksInPath().path
+            let canonicalProj = projectPath.resolvingSymlinksInPath().path
+            return canonicalWS != canonicalProj
+        } catch {
+            logger.warning("Could not read info.plist at \(infoPlist.path, privacy: .public): \(error.localizedDescription, privacy: .public)")
+            return false
+        }
+    }
+
+    /// The index store's modification date, or `distantPast` (logged) when it cannot be read.
+    private static func storeModificationDate(_ store: URL) -> Date {
+        do {
+            let attrs = try FileManager.default.attributesOfItem(atPath: store.path) // SAFETY: CLI tool reads local index store attributes
+            return (attrs[.modificationDate] as? Date) ?? .distantPast
+        } catch {
+            logger.warning("Could not read attributes for \(store.path, privacy: .public): \(error.localizedDescription, privacy: .public)")
+            return .distantPast
+        }
     }
 
     // MARK: - Staleness checking
@@ -573,59 +582,16 @@ public enum StoreLocator {
         // double-compile that dominated gate wall-time). Native toolchains (< 6.4) do NOT
         // index without `-index-store-path`, so `.build/out` is absent there and we fall
         // through to the dedicated, locked index build below.
-        if let swiftbuildStore = freshSwiftbuildStore(packageRoot: packageRoot) {
-            if indexTraitsMatch(traits, for: swiftbuildStore, packageRoot: packageRoot) {
-                // Fresh, but swiftbuild indexes only what an ordinary build compiles, which
-                // excludes tests. Completing it costs an incremental build of the test targets;
-                // leaving it costs every finding in every test file. Conditional, because
-                // running it against a store that already has them is wasted time.
-                if storeMissesTestTargets(packageRoot: packageRoot, store: swiftbuildStore) {
-                    logger.info("index store lacks test targets; building tests to complete it")
-                    enrichSwiftbuildStore(packageRoot: packageRoot, traits: traits)
-                }
-                return swiftbuildStore
-            }
-            // Current by its dates and built with other traits, so it indexes a different
-            // package. Usually the `build` checker has already rebuilt it with the run's traits
-            // and this costs a no-op build; the record is what lets the next run know that.
-            // Under --no-index-build nothing is built, and the store is not offered as current.
-            if !noIndexBuild {
-                logger.info("index store was built with other package traits; rebuilding it with the configured ones")
-                if enrichSwiftbuildStore(packageRoot: packageRoot, traits: traits) {
-                    recordIndexTraits(traits, for: swiftbuildStore, packageRoot: packageRoot)
-                }
-                return swiftbuildStore
-            }
+        if let reused = reusableSwiftbuildStore(packageRoot: packageRoot, traits: traits, noIndexBuild: noIndexBuild) {
+            return reused
         }
 
         // On a toolchain whose ordinary build indexes, an absent store means no build has
         // run — not that a dedicated one is needed. Run the ordinary build, with tests so a
         // single pass covers both, and use what it produces. This is the second full compile
         // the old design paid on every 6.4+ project.
-        if let version = detectSwiftVersion(),
-           toolchainIndexesDuringOrdinaryBuild(major: version.major, minor: version.minor) {
-            if noIndexBuild {
-                throw Error.indexBuildSkipped
-            }
-            let built = enrichSwiftbuildStore(packageRoot: packageRoot, traits: traits)
-            if let produced = freshSwiftbuildStore(packageRoot: packageRoot) {
-                if built { recordIndexTraits(traits, for: produced, packageRoot: packageRoot) }
-                return produced
-            }
-            // Fall through to the dedicated build rather than giving up here.
-            //
-            // This threw, reasoning that a dedicated build's `-index-store-path` is ignored by
-            // a toolchain that indexes during the ordinary build, so trying would produce
-            // nothing. That holds where the ordinary build *does* index. On Linux 6.4 it does
-            // not: `swift build` leaves no store at `.build/out`, the throw fired, and the
-            // cross-module pass was skipped for every index-backed checker — seven tests on
-            // that leg, while the same tests pass on 6.2, which never takes this branch.
-            //
-            // The premise was a property of the platform the predicate was written on, applied
-            // to a version number. Trying and reporting the outcome costs one build on a
-            // toolchain where the fast path already failed; assuming costs the entire
-            // cross-module analysis on a platform nobody checked.
-            Self.logger.info("the ordinary build produced no index store at \(swiftbuildStorePath(packageRoot: packageRoot).path, privacy: .public); falling back to a dedicated index build")
+        if let produced = try ordinaryBuildStore(packageRoot: packageRoot, traits: traits, noIndexBuild: noIndexBuild) {
+            return produced
         }
 
         let store = managedStore(packageRoot: packageRoot)
@@ -643,6 +609,67 @@ public enum StoreLocator {
 
         try build(packageRoot: packageRoot, buildPath: buildPath, store: store, traits: traits)
         return store
+    }
+
+    /// Fast path A of `freshStore(packageRoot:buildPath:traits:noIndexBuild:)`: swiftbuild's own store, when it is
+    /// current and indexes the configured traits (or can be rebuilt to), or `nil`.
+    private static func reusableSwiftbuildStore(
+        packageRoot: URL, traits: [String], noIndexBuild: Bool
+    ) -> URL? {
+        guard let swiftbuildStore = freshSwiftbuildStore(packageRoot: packageRoot) else { return nil }
+        if indexTraitsMatch(traits, for: swiftbuildStore, packageRoot: packageRoot) {
+            // Fresh, but swiftbuild indexes only what an ordinary build compiles, which
+            // excludes tests. Completing it costs an incremental build of the test targets;
+            // leaving it costs every finding in every test file. Conditional, because
+            // running it against a store that already has them is wasted time.
+            if storeMissesTestTargets(packageRoot: packageRoot, store: swiftbuildStore) {
+                logger.info("index store lacks test targets; building tests to complete it")
+                enrichSwiftbuildStore(packageRoot: packageRoot, traits: traits)
+            }
+            return swiftbuildStore
+        }
+        // Current by its dates and built with other traits, so it indexes a different
+        // package. Usually the `build` checker has already rebuilt it with the run's traits
+        // and this costs a no-op build; the record is what lets the next run know that.
+        // Under --no-index-build nothing is built, and the store is not offered as current.
+        guard !noIndexBuild else { return nil }
+        logger.info("index store was built with other package traits; rebuilding it with the configured ones")
+        if enrichSwiftbuildStore(packageRoot: packageRoot, traits: traits) {
+            recordIndexTraits(traits, for: swiftbuildStore, packageRoot: packageRoot)
+        }
+        return swiftbuildStore
+    }
+
+    /// Fast path B of `freshStore(packageRoot:buildPath:traits:noIndexBuild:)`: on a toolchain whose ordinary build
+    /// indexes, the store that build produces, or `nil` to fall through to a dedicated index build.
+    private static func ordinaryBuildStore(
+        packageRoot: URL, traits: [String], noIndexBuild: Bool
+    ) throws -> URL? {
+        guard let version = detectSwiftVersion(),
+              toolchainIndexesDuringOrdinaryBuild(major: version.major, minor: version.minor) else { return nil }
+        if noIndexBuild {
+            throw Error.indexBuildSkipped
+        }
+        let built = enrichSwiftbuildStore(packageRoot: packageRoot, traits: traits)
+        if let produced = freshSwiftbuildStore(packageRoot: packageRoot) {
+            if built { recordIndexTraits(traits, for: produced, packageRoot: packageRoot) }
+            return produced
+        }
+        // Fall through to the dedicated build rather than giving up here.
+        //
+        // This threw, reasoning that a dedicated build's `-index-store-path` is ignored by
+        // a toolchain that indexes during the ordinary build, so trying would produce
+        // nothing. That holds where the ordinary build *does* index. On Linux 6.4 it does
+        // not: `swift build` leaves no store at `.build/out`, the throw fired, and the
+        // cross-module pass was skipped for every index-backed checker — seven tests on
+        // that leg, while the same tests pass on 6.2, which never takes this branch.
+        //
+        // The premise was a property of the platform the predicate was written on, applied
+        // to a version number. Trying and reporting the outcome costs one build on a
+        // toolchain where the fast path already failed; assuming costs the entire
+        // cross-module analysis on a platform nobody checked.
+        Self.logger.info("the ordinary build produced no index store at \(swiftbuildStorePath(packageRoot: packageRoot).path, privacy: .public); falling back to a dedicated index build")
+        return nil
     }
 
     /// Runs `body` while holding an exclusive, blocking advisory lock on `lockURL`.

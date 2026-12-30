@@ -38,68 +38,121 @@ public enum StatusValidator {
 
         // Rule 1 & 2: Module completion vs reality
         for doc in documented {
-            guard let state = actual[doc.name] else {
-                // Only flag as missing if the entry looks like an SPM module name.
-                // Feature descriptions ("Job analysis via LLM", "Docker + Redis")
-                // aren't expected to have Sources/ directories.
-                if doc.isComplete && looksLikeModuleName(doc.name) {
-                    diagnostics.append(Diagnostic(
-                        severity: .warning,
-                        message: "'\(doc.name)' marked [x] (complete) but module directory not found in Sources/.",
-                        filePath: masterPlanPath,
-                        lineNumber: doc.line,
-                        ruleId: "status.module-marked-complete-missing",
-                        suggestedFix: "Remove the entry or uncheck it: - [ ] \(doc.name)"
-                    ))
-                }
-                continue
-            }
-
-            // Rule 1: Module marked incomplete but has real code
-            if !doc.isComplete && state.sourceLineCount >= configuration.stubThresholdLines {
-                diagnostics.append(Diagnostic(
-                    severity: .warning,
-                    message: "'\(doc.name)' marked [ ] (incomplete) but has \(state.sourceLineCount) lines of source code.",
-                    filePath: masterPlanPath,
-                    lineNumber: doc.line,
-                    ruleId: "status.module-marked-incomplete",
-                    suggestedFix: "Mark as complete: - [x] \(doc.name)"
-                ))
-            }
-
-            // Rule 5: "Stub only" in description but module is implemented
-            let descLower = doc.description.lowercased()
-            if (descLower.contains("stub") || descLower.contains("not started") || descLower.contains("not implemented"))
-                && state.sourceLineCount >= configuration.stubThresholdLines {
-                diagnostics.append(Diagnostic(
-                    severity: .warning,
-                    message: "'\(doc.name)' described as \"\(doc.description)\" but has \(state.sourceLineCount) lines of source code.",
-                    filePath: masterPlanPath,
-                    lineNumber: doc.line,
-                    ruleId: "status.stub-description-mismatch",
-                    suggestedFix: "Update description to reflect actual implementation"
-                ))
-            }
-
-            // Rule 4: Test count drift
-            if let claimed = doc.claimedTestCount, state.estimatedTestCount > 0 {
-                let drift = abs(claimed - state.estimatedTestCount)
-                let driftPercent = Double(drift) / max(Double(claimed), 1.0) * 100.0
-                if Int(driftPercent) > configuration.testCountDriftPercent {
-                    diagnostics.append(Diagnostic(
-                        severity: .warning,
-                        message: "'\(doc.name)' claims \(claimed) tests but estimated actual count is \(state.estimatedTestCount) (\(Int(driftPercent))% drift).",
-                        filePath: masterPlanPath,
-                        lineNumber: doc.line,
-                        ruleId: "status.test-count-drift",
-                        suggestedFix: "Update test count to (\(state.estimatedTestCount) tests)"
-                    ))
-                }
-            }
+            diagnostics.append(contentsOf: moduleDiagnostics(
+                doc, state: actual[doc.name], masterPlanPath: masterPlanPath, configuration: configuration))
         }
 
         // Rule 8: Phantom modules (in Package.swift but not documented)
+        diagnostics.append(contentsOf: phantomModuleDiagnostics(
+            documented: documented, actual: actual, masterPlanPath: masterPlanPath, configuration: configuration))
+
+        // Rule 6: Roadmap phase stale
+        for phase in phases {
+            if phase.label?.uppercased() == "CURRENT" && phase.allItemsComplete {
+                diagnostics.append(Diagnostic(
+                    severity: .warning,
+                    message: "Phase '\(phase.name)' marked (CURRENT) but all \(phase.items.count) items are complete.",
+                    filePath: masterPlanPath,
+                    lineNumber: phase.line,
+                    ruleId: "status.roadmap-phase-stale",
+                    suggestedFix: "Update label to (COMPLETE)"
+                ))
+            }
+        }
+
+        // Rule 7: Last Updated staleness — TEMPORAL, so `.note` only.
+        if let lastUpdated = lastUpdated,
+           let stale = lastUpdatedDiagnostic(
+            lastUpdated, masterPlanPath: masterPlanPath, configuration: configuration, now: now) {
+            diagnostics.append(stale)
+        }
+
+        return diagnostics
+    }
+
+    // MARK: - Rules
+
+    /// Rules 1, 2, 4 and 5 for one documented module.
+    private static func moduleDiagnostics(
+        _ doc: DocumentedModuleStatus, state: ActualModuleState?,
+        masterPlanPath: String, configuration: StatusAuditorConfig
+    ) -> [Diagnostic] {
+        guard let state else {
+            // Only flag as missing if the entry looks like an SPM module name.
+            // Feature descriptions ("Job analysis via LLM", "Docker + Redis")
+            // aren't expected to have Sources/ directories.
+            guard doc.isComplete && looksLikeModuleName(doc.name) else { return [] }
+            return [Diagnostic(
+                severity: .warning,
+                message: "'\(doc.name)' marked [x] (complete) but module directory not found in Sources/.",
+                filePath: masterPlanPath,
+                lineNumber: doc.line,
+                ruleId: "status.module-marked-complete-missing",
+                suggestedFix: "Remove the entry or uncheck it: - [ ] \(doc.name)"
+            )]
+        }
+        var diagnostics: [Diagnostic] = []
+        let hasRealCode = state.sourceLineCount >= configuration.stubThresholdLines
+
+        // Rule 1: Module marked incomplete but has real code
+        if !doc.isComplete && hasRealCode {
+            diagnostics.append(Diagnostic(
+                severity: .warning,
+                message: "'\(doc.name)' marked [ ] (incomplete) but has \(state.sourceLineCount) lines of source code.",
+                filePath: masterPlanPath,
+                lineNumber: doc.line,
+                ruleId: "status.module-marked-incomplete",
+                suggestedFix: "Mark as complete: - [x] \(doc.name)"
+            ))
+        }
+
+        // Rule 5: "Stub only" in description but module is implemented
+        let descLower = doc.description.lowercased()
+        if (descLower.contains("stub") || descLower.contains("not started") || descLower.contains("not implemented"))
+            && hasRealCode {
+            diagnostics.append(Diagnostic(
+                severity: .warning,
+                message: "'\(doc.name)' described as \"\(doc.description)\" but has \(state.sourceLineCount) lines of source code.",
+                filePath: masterPlanPath,
+                lineNumber: doc.line,
+                ruleId: "status.stub-description-mismatch",
+                suggestedFix: "Update description to reflect actual implementation"
+            ))
+        }
+
+        // Rule 4: Test count drift
+        if let drift = testCountDrift(doc, state: state, masterPlanPath: masterPlanPath, configuration: configuration) {
+            diagnostics.append(drift)
+        }
+        return diagnostics
+    }
+
+    /// Rule 4: the documented test count against the estimated one.
+    private static func testCountDrift(
+        _ doc: DocumentedModuleStatus, state: ActualModuleState,
+        masterPlanPath: String, configuration: StatusAuditorConfig
+    ) -> Diagnostic? {
+        guard let claimed = doc.claimedTestCount, state.estimatedTestCount > 0 else { return nil }
+        let drift = abs(claimed - state.estimatedTestCount)
+        let driftPercent = Double(drift) / max(Double(claimed), 1.0) * 100.0
+        guard Int(driftPercent) > configuration.testCountDriftPercent else { return nil }
+        return Diagnostic(
+            severity: .warning,
+            message: "'\(doc.name)' claims \(claimed) tests but estimated actual count is \(state.estimatedTestCount) (\(Int(driftPercent))% drift).",
+            filePath: masterPlanPath,
+            lineNumber: doc.line,
+            ruleId: "status.test-count-drift",
+            suggestedFix: "Update test count to (\(state.estimatedTestCount) tests)"
+        )
+    }
+
+    /// Rule 8: modules in Package.swift with real code that the Master Plan does not mention.
+    private static func phantomModuleDiagnostics(
+        documented: [DocumentedModuleStatus], actual: [String: ActualModuleState],
+        masterPlanPath: String, configuration: StatusAuditorConfig
+    ) -> [Diagnostic] {
         let documentedNames = Set(documented.map(\.name))
+        var diagnostics: [Diagnostic] = []
         for (name, state) in actual {
             if state.existsInPackageSwift
                 && state.sourceLineCount >= configuration.stubThresholdLines
@@ -117,48 +170,34 @@ public enum StatusValidator {
                 ))
             }
         }
-
-        // Rule 6: Roadmap phase stale
-        for phase in phases {
-            if phase.label?.uppercased() == "CURRENT" && phase.allItemsComplete {
-                diagnostics.append(Diagnostic(
-                    severity: .warning,
-                    message: "Phase '\(phase.name)' marked (CURRENT) but all \(phase.items.count) items are complete.",
-                    filePath: masterPlanPath,
-                    lineNumber: phase.line,
-                    ruleId: "status.roadmap-phase-stale",
-                    suggestedFix: "Update label to (COMPLETE)"
-                ))
-            }
-        }
-
-        // Rule 7: Last Updated staleness — TEMPORAL, so `.note` only.
-        // This is the one rule here whose input is the calendar rather than the tree.
-        // It stays reported (a stale plan is worth knowing about) but disarmed: it must
-        // never be the reason a commit is refused.
-        if let lastUpdated = lastUpdated {
-            let formatter = ISO8601DateFormatter()
-            formatter.formatOptions = [.withFullDate]
-            if let docDate = formatter.date(from: lastUpdated.date) {
-                // The date was parsed by ISO8601DateFormatter, which is UTC; counting the
-                // days back in the runner's zone is the mismatch that shifts a threshold.
-                let daysSince = Calendar.gregorianUTC.dateComponents(
-                    [.day], from: docDate, to: now
-                ).day ?? 0
-                if daysSince > configuration.lastUpdatedStaleDays {
-                    diagnostics.append(Diagnostic(
-                        severity: .note,
-                        message: "Master Plan last updated \(lastUpdated.date) (\(daysSince) days ago, threshold: \(configuration.lastUpdatedStaleDays) days).",
-                        filePath: masterPlanPath,
-                        lineNumber: lastUpdated.line,
-                        ruleId: "status.last-updated-stale",
-                        suggestedFix: "Update to today's date"
-                    ))
-                }
-            }
-        }
-
         return diagnostics
+    }
+
+    /// Rule 7: Last Updated staleness — TEMPORAL, so `.note` only.
+    /// This is the one rule here whose input is the calendar rather than the tree.
+    /// It stays reported (a stale plan is worth knowing about) but disarmed: it must
+    /// never be the reason a commit is refused.
+    private static func lastUpdatedDiagnostic(
+        _ lastUpdated: (date: String, line: Int),
+        masterPlanPath: String, configuration: StatusAuditorConfig, now: Date
+    ) -> Diagnostic? {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withFullDate]
+        guard let docDate = formatter.date(from: lastUpdated.date) else { return nil }
+        // The date was parsed by ISO8601DateFormatter, which is UTC; counting the
+        // days back in the runner's zone is the mismatch that shifts a threshold.
+        let daysSince = Calendar.gregorianUTC.dateComponents(
+            [.day], from: docDate, to: now
+        ).day ?? 0
+        guard daysSince > configuration.lastUpdatedStaleDays else { return nil }
+        return Diagnostic(
+            severity: .note,
+            message: "Master Plan last updated \(lastUpdated.date) (\(daysSince) days ago, threshold: \(configuration.lastUpdatedStaleDays) days).",
+            filePath: masterPlanPath,
+            lineNumber: lastUpdated.line,
+            ruleId: "status.last-updated-stale",
+            suggestedFix: "Update to today's date"
+        )
     }
 
     // MARK: - Helpers

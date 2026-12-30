@@ -216,24 +216,7 @@ enum CSSDrift {
 
         switch declaration.property {
         case "grid-template-columns":
-            let fixed = fixedLength?.firstMatch(in: value, range: whole) != nil
-            var count: Int?
-            if let match = repeatCount?.firstMatch(in: value, range: whole), let range = Range(match.range(at: 1), in: value) {
-                count = Int(value[range])
-            }
-            if fixed || (count != nil && count != tokens.columns) {
-                return [Finding(
-                    offset: offset, rule: "design-token.css-column", severity: .error,
-                    message: "Column definition `\(value)` is not built from the grid tokens (12 columns, `--gutter`).",
-                    fix: "Use `repeat(var(--columns), 1fr)` and span with `grid-column`.")]
-            }
-            if let count, count == tokens.columns {
-                return [Finding(
-                    offset: offset, rule: "design-token.css-token-copy", severity: .warning,
-                    message: "Column count \(count) is a copy of the token `--columns`; it will drift when the tokens are regenerated.",
-                    fix: "Use `repeat(var(--columns), 1fr)`.")]
-            }
-            return []
+            return gridTemplateFindings(value, offset: offset, whole: whole, tokens: tokens)
         case "column-width":
             guard fixedLength?.firstMatch(in: value, range: whole) != nil else { return [] }
             return [Finding(
@@ -242,19 +225,50 @@ enum CSSDrift {
                 fix: "Size columns by spanning the 12-column grid, not by a fixed width.")]
         default:
             // column-gap, grid-column-gap, gap, grid-gap
-            let lengths = value.split(whereSeparator: { $0 == " " || $0 == "\n" }).map(String.init)
-            let literals = lengths.compactMap { pixels($0) }.filter { $0 != 0 }
-            guard !literals.isEmpty else { return [] }
-            if let gutter = tokens.gutterPx, literals.allSatisfy({ abs($0 - gutter) < 0.0001 }) {
-                return [Finding(
-                    offset: offset, rule: "design-token.css-token-copy", severity: .warning,
-                    message: "Gap \(value) is a copy of the token `--gutter`; it will drift when the tokens are regenerated.",
-                    fix: "Use `var(--gutter)`.")]
-            }
+            return gapFindings(value, offset: offset, tokens: tokens)
+        }
+    }
+
+    /// `grid-template-columns`: a fixed length or a column count other than the token's is
+    /// drift; the token's own count written as a literal is a copy.
+    private static func gridTemplateFindings(
+        _ value: String, offset: Int, whole: NSRange, tokens: TokenSet
+    ) -> [Finding] {
+        let fixed = fixedLength?.firstMatch(in: value, range: whole) != nil
+        var count: Int?
+        if let match = repeatCount?.firstMatch(in: value, range: whole), let range = Range(match.range(at: 1), in: value) {
+            count = Int(value[range])
+        }
+        if fixed || (count != nil && count != tokens.columns) {
             return [Finding(
                 offset: offset, rule: "design-token.css-column", severity: .error,
-                message: "Gap `\(value)` is not the grid gutter.", fix: "Use `var(--gutter)`.")]
+                message: "Column definition `\(value)` is not built from the grid tokens (12 columns, `--gutter`).",
+                fix: "Use `repeat(var(--columns), 1fr)` and span with `grid-column`.")]
         }
+        if let count, count == tokens.columns {
+            return [Finding(
+                offset: offset, rule: "design-token.css-token-copy", severity: .warning,
+                message: "Column count \(count) is a copy of the token `--columns`; it will drift when the tokens are regenerated.",
+                fix: "Use `repeat(var(--columns), 1fr)`.")]
+        }
+        return []
+    }
+
+    /// The gap properties: any non-zero literal that is not the gutter is drift; the gutter's
+    /// own value written as a literal is a copy.
+    private static func gapFindings(_ value: String, offset: Int, tokens: TokenSet) -> [Finding] {
+        let lengths = value.split(whereSeparator: { $0 == " " || $0 == "\n" }).map(String.init)
+        let literals = lengths.compactMap { pixels($0) }.filter { $0 != 0 }
+        guard !literals.isEmpty else { return [] }
+        if let gutter = tokens.gutterPx, literals.allSatisfy({ abs($0 - gutter) < 0.0001 }) {
+            return [Finding(
+                offset: offset, rule: "design-token.css-token-copy", severity: .warning,
+                message: "Gap \(value) is a copy of the token `--gutter`; it will drift when the tokens are regenerated.",
+                fix: "Use `var(--gutter)`.")]
+        }
+        return [Finding(
+            offset: offset, rule: "design-token.css-column", severity: .error,
+            message: "Gap `\(value)` is not the grid gutter.", fix: "Use `var(--gutter)`.")]
     }
 
     // MARK: - HTML regions

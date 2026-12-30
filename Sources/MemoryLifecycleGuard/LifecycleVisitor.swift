@@ -48,11 +48,14 @@ final class LifecycleVisitor: SyntaxVisitor {
 
     // MARK: - Class Declarations
 
+    /// A stored `Task` property: its name, its line, and whether it is optional.
+    private typealias TaskProperty = (name: String, line: Int, isOptional: Bool)
+
     override func visit(_ node: ClassDeclSyntax) -> SyntaxVisitorContinueKind {
         let members = node.memberBlock.members
 
         // Collect stored Task properties (not exempt)
-        var taskProperties: [(name: String, line: Int, isOptional: Bool)] = []
+        var taskProperties: [TaskProperty] = []
         // Track deinit presence and body text
         var hasDeinit = false
         var deinitBodyText: String?
@@ -71,114 +74,141 @@ final class LifecycleVisitor: SyntaxVisitor {
             let isStatic = varDecl.modifiers.contains { $0.name.text == "static" }
             guard !isStatic else { continue }
 
-            let hasWeak = varDecl.modifiers.contains { $0.name.text == "weak" }
-            let hasUnowned = varDecl.modifiers.contains { $0.name.text == "unowned" }
-
-            for binding in varDecl.bindings {
-                // Only stored properties (no accessor block)
-                guard binding.accessorBlock == nil else { continue }
-
-                guard let pattern = binding.pattern.as(IdentifierPatternSyntax.self) else {
-                    continue
-                }
-                let propertyName = pattern.identifier.text
-                let line = startLine(of: Syntax(varDecl))
-
-                // Check for lifecycle:exempt comment
-                guard !isLifecycleExempt(varDecl) else { continue }
-
-                // Check for Task type
-                if let typeAnnotation = binding.typeAnnotation {
-                    let typeText = typeAnnotation.type.trimmedDescription
-                    if isTaskType(typeText) {
-                        taskProperties.append((
-                            name: propertyName,
-                            line: line,
-                            isOptional: isOptionalType(typeAnnotation.type)
-                        ))
-                        taskPropertyInfos.append(LifecycleIndexPass.TaskPropertyInfo(
-                            typeName: node.name.text,
-                            propertyName: propertyName,
-                            filePath: filePath,
-                            line: line
-                        ))
-                    }
-                }
-
-                // Check for strong delegate pattern
-                let loweredName = propertyName.lowercased()
-                let matchesPattern = config.delegatePatterns.contains { pattern in
-                    loweredName.contains(pattern.lowercased())
-                }
-                if matchesPattern {
-                    delegatePropertyInfos.append(LifecycleIndexPass.DelegatePropertyInfo(
-                        typeName: node.name.text,
-                        propertyName: propertyName,
-                        isWeak: hasWeak,
-                        filePath: filePath,
-                        line: line
-                    ))
-                }
-                if matchesPattern && !hasWeak && !hasUnowned {
-                    diagnostics.append(Diagnostic(
-                        severity: .warning,
-                        message: "Stored property '\(propertyName)' matches delegate pattern and is not weak or unowned; this may cause a retain cycle",
-                        filePath: filePath,
-                        lineNumber: line,
-                        columnNumber: 1,
-                        ruleId: "lifecycle-strong-delegate",
-                        suggestedFix: "Add 'weak' or 'unowned' modifier to '\(propertyName)'."
-                    ))
-                }
-            }
+            taskProperties += inspectStoredProperties(of: varDecl, in: node)
         }
 
         // Emit Task lifecycle diagnostics
-        if !taskProperties.isEmpty {
-            if !hasDeinit {
-                // lifecycle-task-no-deinit
-                // On a @MainActor class a plain deinit that cancels the handle is what
-                // `concurrency.main-actor-deinit-touches-state` reports, so the advice
-                // names the deinit that both checkers accept.
-                let isMainActor = hasMainActorAttribute(node.attributes)
-                for prop in taskProperties {
-                    let suggestedFix: String
-                    if isMainActor {
-                        let call = prop.isOptional ? "\(prop.name)?.cancel()" : "\(prop.name).cancel()"
-                        suggestedFix = "Add an `isolated deinit` that calls \(call)."
-                    } else {
-                        suggestedFix = "Add a deinit that calls \(prop.name).cancel()."
-                    }
-                    diagnostics.append(Diagnostic(
-                        severity: .warning,
-                        message: "Class has stored Task property '\(prop.name)' but no deinit to cancel it; this may leak the task",
-                        filePath: filePath,
-                        lineNumber: prop.line,
-                        columnNumber: 1,
-                        ruleId: "lifecycle-task-no-deinit",
-                        suggestedFix: suggestedFix
-                    ))
-                }
-            } else if let bodyText = deinitBodyText {
-                // lifecycle-task-no-cancel: deinit exists but doesn't call cancel()
-                let containsCancel = bodyText.contains("cancel()")
-                if !containsCancel {
-                    for prop in taskProperties {
-                        diagnostics.append(Diagnostic(
-                            severity: .warning,
-                            message: "Class has stored Task property '\(prop.name)' but deinit does not call cancel(); the task may outlive the object",
-                            filePath: filePath,
-                            lineNumber: prop.line,
-                            columnNumber: 1,
-                            ruleId: "lifecycle-task-no-cancel",
-                            suggestedFix: "Add \(prop.name)?.cancel() or \(prop.name).cancel() to deinit."
-                        ))
-                    }
-                }
-            }
-        }
+        reportTaskLifecycle(taskProperties, hasDeinit: hasDeinit, deinitBodyText: deinitBodyText, in: node)
 
         return .visitChildren
+    }
+
+    /// Records the stored `Task` and delegate-pattern properties `varDecl` declares, reporting
+    /// a strong delegate, and returns its `Task` properties.
+    private func inspectStoredProperties(of varDecl: VariableDeclSyntax, in node: ClassDeclSyntax) -> [TaskProperty] {
+        var taskProperties: [TaskProperty] = []
+        let hasWeak = varDecl.modifiers.contains { $0.name.text == "weak" }
+        let hasUnowned = varDecl.modifiers.contains { $0.name.text == "unowned" }
+
+        for binding in varDecl.bindings {
+            // Only stored properties (no accessor block)
+            guard binding.accessorBlock == nil else { continue }
+
+            guard let pattern = binding.pattern.as(IdentifierPatternSyntax.self) else {
+                continue
+            }
+            let propertyName = pattern.identifier.text
+            let line = startLine(of: Syntax(varDecl))
+
+            // Check for lifecycle:exempt comment
+            guard !isLifecycleExempt(varDecl) else { continue }
+
+            // Check for Task type
+            if let task = taskProperty(binding, named: propertyName, line: line, in: node) {
+                taskProperties.append(task)
+            }
+
+            // Check for strong delegate pattern
+            checkDelegate(propertyName, line: line, hasWeak: hasWeak, hasUnowned: hasUnowned, in: node)
+        }
+        return taskProperties
+    }
+
+    /// The binding as a stored `Task` property, recorded for Pass 2; `nil` if it is not one.
+    private func taskProperty(
+        _ binding: PatternBindingSyntax, named propertyName: String, line: Int, in node: ClassDeclSyntax
+    ) -> TaskProperty? {
+        guard let typeAnnotation = binding.typeAnnotation else { return nil }
+        let typeText = typeAnnotation.type.trimmedDescription
+        guard isTaskType(typeText) else { return nil }
+        taskPropertyInfos.append(LifecycleIndexPass.TaskPropertyInfo(
+            typeName: node.name.text,
+            propertyName: propertyName,
+            filePath: filePath,
+            line: line
+        ))
+        return (name: propertyName, line: line, isOptional: isOptionalType(typeAnnotation.type))
+    }
+
+    /// Records a property whose name matches a delegate pattern, and reports it if it is strong.
+    private func checkDelegate(
+        _ propertyName: String, line: Int, hasWeak: Bool, hasUnowned: Bool, in node: ClassDeclSyntax
+    ) {
+        let loweredName = propertyName.lowercased()
+        let matchesPattern = config.delegatePatterns.contains { pattern in
+            loweredName.contains(pattern.lowercased())
+        }
+        if matchesPattern {
+            delegatePropertyInfos.append(LifecycleIndexPass.DelegatePropertyInfo(
+                typeName: node.name.text,
+                propertyName: propertyName,
+                isWeak: hasWeak,
+                filePath: filePath,
+                line: line
+            ))
+        }
+        if matchesPattern && !hasWeak && !hasUnowned {
+            diagnostics.append(Diagnostic(
+                severity: .warning,
+                message: "Stored property '\(propertyName)' matches delegate pattern and is not weak or unowned; this may cause a retain cycle",
+                filePath: filePath,
+                lineNumber: line,
+                columnNumber: 1,
+                ruleId: "lifecycle-strong-delegate",
+                suggestedFix: "Add 'weak' or 'unowned' modifier to '\(propertyName)'."
+            ))
+        }
+    }
+
+    /// `lifecycle-task-no-deinit` and `lifecycle-task-no-cancel` for a class's `Task` properties.
+    private func reportTaskLifecycle(
+        _ taskProperties: [TaskProperty], hasDeinit: Bool, deinitBodyText: String?, in node: ClassDeclSyntax
+    ) {
+        guard !taskProperties.isEmpty else { return }
+        guard hasDeinit else {
+            reportMissingDeinit(taskProperties, in: node)
+            return
+        }
+        // lifecycle-task-no-cancel: deinit exists but doesn't call cancel()
+        guard let bodyText = deinitBodyText, !bodyText.contains("cancel()") else { return }
+        for prop in taskProperties {
+            diagnostics.append(Diagnostic(
+                severity: .warning,
+                message: "Class has stored Task property '\(prop.name)' but deinit does not call cancel(); the task may outlive the object",
+                filePath: filePath,
+                lineNumber: prop.line,
+                columnNumber: 1,
+                ruleId: "lifecycle-task-no-cancel",
+                suggestedFix: "Add \(prop.name)?.cancel() or \(prop.name).cancel() to deinit."
+            ))
+        }
+    }
+
+    /// lifecycle-task-no-deinit
+    ///
+    /// On a @MainActor class a plain deinit that cancels the handle is what
+    /// `concurrency.main-actor-deinit-touches-state` reports, so the advice
+    /// names the deinit that both checkers accept.
+    private func reportMissingDeinit(_ taskProperties: [TaskProperty], in node: ClassDeclSyntax) {
+        let isMainActor = hasMainActorAttribute(node.attributes)
+        for prop in taskProperties {
+            let suggestedFix: String
+            if isMainActor {
+                let call = prop.isOptional ? "\(prop.name)?.cancel()" : "\(prop.name).cancel()"
+                suggestedFix = "Add an `isolated deinit` that calls \(call)."
+            } else {
+                suggestedFix = "Add a deinit that calls \(prop.name).cancel()."
+            }
+            diagnostics.append(Diagnostic(
+                severity: .warning,
+                message: "Class has stored Task property '\(prop.name)' but no deinit to cancel it; this may leak the task",
+                filePath: filePath,
+                lineNumber: prop.line,
+                columnNumber: 1,
+                ruleId: "lifecycle-task-no-deinit",
+                suggestedFix: suggestedFix
+            ))
+        }
     }
 
     // MARK: - Actor Declarations (exempt)

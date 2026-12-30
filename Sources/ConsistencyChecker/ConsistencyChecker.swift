@@ -144,57 +144,19 @@ public struct ConsistencyChecker: QualityChecker, Sendable {
         // is written *after* every checker completes, so "newest on disk" is always the run
         // before — which is how a clean run reported the previous run's findings and the only
         // workaround was "run it again and believe the second answer".
-        let latestMetadata: CheckResultMetadata
-        let provenanceNote: Diagnostic
-        switch auditedRun {
-        case .current(let results):
-            latestMetadata = CheckResultMetadata(
-                projectID: projectID,
-                timestamp: Date(),
-                environment: ProcessInfo.processInfo.environment["CI"] != nil ? .ci : .local,
-                // Both this audit and the record `TelemetryEmission` persists resolve ownership
-                // through `IJSConfig.resolvedOwner`, so they cannot name different owners.
-                decisionOwner: configuration.ijs.resolvedOwner(),
-                results: results,
-                overrides: [],
-                riskTier: RiskTier(rawValue: config.defaultRiskTier) ?? .operational,
-                ethicalFlags: [],
-                consistencyScore: nil
-            )
-            provenanceNote = Diagnostic(
-                severity: .note,
-                message: "Auditing the current run.",
-                ruleId: "consistency-audited-run"
-            )
-
-        case .newestPersisted:
-            guard let newest = recentMetadata.sorted(by: { $0.timestamp > $1.timestamp }).first else {
-                return notChecked(
-                    startTime: startTime,
-                    reason: "pulse \(pulse.weekLabel) was found, but the corpus holds no telemetry "
-                        + "for '\(projectID)' from the last 30 days.",
-                    ruleId: "consistency-no-metadata")
-            }
-            latestMetadata = newest
-            provenanceNote = Diagnostic(
-                severity: .note,
-                message: "Auditing previous run \(ISO8601DateFormatter().string(from: newest.timestamp)) — no current run in scope.",
-                ruleId: "consistency-audited-run"
-            )
+        guard let audited = auditedRunMetadata(
+            auditedRun, recentMetadata: recentMetadata, projectID: projectID, configuration: configuration
+        ) else {
+            return notChecked(
+                startTime: startTime,
+                reason: "pulse \(pulse.weekLabel) was found, but the corpus holds no telemetry "
+                    + "for '\(projectID)' from the last 30 days.",
+                ruleId: "consistency-no-metadata")
         }
 
-        let scorer: ConsistencyScorer
-        if let weights = config.scorerWeights {
-            scorer = ConsistencyScorer(weights: ScorerWeights(
-                clusterMatch: weights.clusterMatch,
-                anomalyPattern: weights.anomalyPattern,
-                unaddressedPolicy: weights.unaddressedPolicy,
-                recurrenceBonus: weights.recurrenceBonus,
-                suppressionPattern: weights.suppressionPattern
-            ))
-        } else {
-            scorer = ConsistencyScorer()
-        }
+        let latestMetadata = audited.metadata
+        let provenanceNote = audited.note
+        let scorer = Self.scorer(for: config)
 
         let auditor = PolicyDiscoveryAuditor(writer: writer, scorer: scorer)
         let report = await auditor.audit(metadata: latestMetadata, against: pulse)
@@ -241,6 +203,60 @@ public struct ConsistencyChecker: QualityChecker, Sendable {
         return makeResult(startTime: startTime, status: status, diagnostics: diagnostics)
     }
 
+    /// The run being audited and the note that says which one it is, or `nil` when the
+    /// newest persisted run was asked for and the corpus holds none.
+    private func auditedRunMetadata(
+        _ auditedRun: AuditedRun,
+        recentMetadata: [CheckResultMetadata],
+        projectID: String,
+        configuration: Configuration
+    ) -> (metadata: CheckResultMetadata, note: Diagnostic)? {
+        let config = configuration.consistency
+        switch auditedRun {
+        case .current(let results):
+            let latestMetadata = CheckResultMetadata(
+                projectID: projectID,
+                timestamp: Date(),
+                environment: ProcessInfo.processInfo.environment["CI"] != nil ? .ci : .local,
+                // Both this audit and the record `TelemetryEmission` persists resolve ownership
+                // through `IJSConfig.resolvedOwner`, so they cannot name different owners.
+                decisionOwner: configuration.ijs.resolvedOwner(),
+                results: results,
+                overrides: [],
+                riskTier: RiskTier(rawValue: config.defaultRiskTier) ?? .operational,
+                ethicalFlags: [],
+                consistencyScore: nil
+            )
+            return (latestMetadata, Diagnostic(
+                severity: .note,
+                message: "Auditing the current run.",
+                ruleId: "consistency-audited-run"
+            ))
+
+        case .newestPersisted:
+            guard let newest = recentMetadata.sorted(by: { $0.timestamp > $1.timestamp }).first else {
+                return nil
+            }
+            return (newest, Diagnostic(
+                severity: .note,
+                message: "Auditing previous run \(ISO8601DateFormatter().string(from: newest.timestamp)) — no current run in scope.",
+                ruleId: "consistency-audited-run"
+            ))
+        }
+    }
+
+    /// The scorer, with the configured weights when there are any.
+    private static func scorer(for config: ConsistencyCheckerConfig) -> ConsistencyScorer {
+        guard let weights = config.scorerWeights else { return ConsistencyScorer() }
+        return ConsistencyScorer(weights: ScorerWeights(
+            clusterMatch: weights.clusterMatch,
+            anomalyPattern: weights.anomalyPattern,
+            unaddressedPolicy: weights.unaddressedPolicy,
+            recurrenceBonus: weights.recurrenceBonus,
+            suppressionPattern: weights.suppressionPattern
+        ))
+    }
+
     private static let minimumSampleCount = 30
     private static let falsePositiveThreshold = 0.5
 
@@ -259,13 +275,7 @@ public struct ConsistencyChecker: QualityChecker, Sendable {
         var impreciseByChecker: [String: Int] = [:]
 
         for calibration in calibrations {
-            let proximate = calibration.rootCauseAnalysis.proximateCause
-            guard proximate.hasPrefix("Override of ") else { continue }
-            let afterPrefix = proximate.dropFirst("Override of ".count)
-            guard let colonIndex = afterPrefix.firstIndex(of: ":") else { continue }
-            let ruleId = String(afterPrefix[afterPrefix.startIndex..<colonIndex])
-            guard let dotIndex = ruleId.firstIndex(of: ".") else { continue }
-            let checkerId = String(ruleId[ruleId.startIndex..<dotIndex])
+            guard let checkerId = Self.overriddenCheckerID(calibration) else { continue }
 
             totalByChecker[checkerId, default: 0] += 1
             if calibration.rootCauseAnalysis.rootCause == "imprecise" {
@@ -290,6 +300,18 @@ public struct ConsistencyChecker: QualityChecker, Sendable {
         }
 
         return results
+    }
+
+    /// The checker whose rule a calibration's override silenced, from a proximate cause of the
+    /// form `Override of <checker>.<rule>:…`; `nil` for any other calibration.
+    private static func overriddenCheckerID(_ calibration: JudgmentCalibration) -> String? {
+        let proximate = calibration.rootCauseAnalysis.proximateCause
+        guard proximate.hasPrefix("Override of ") else { return nil }
+        let afterPrefix = proximate.dropFirst("Override of ".count)
+        guard let colonIndex = afterPrefix.firstIndex(of: ":") else { return nil }
+        let ruleId = String(afterPrefix[afterPrefix.startIndex..<colonIndex])
+        guard let dotIndex = ruleId.firstIndex(of: ".") else { return nil }
+        return String(ruleId[ruleId.startIndex..<dotIndex])
     }
 
     /// The result for "nothing was compared" — `.skipped`, never `.passed`.

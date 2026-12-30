@@ -63,23 +63,10 @@ struct CallGraphAmplifier {
             var updated = false
 
             for record in records {
-                let edges = graph.callees(of: record.functionName)
-                var best = baseCosts[record.functionName] ?? "O(1)"
-
-                for edge in edges where edge.insideLoop {
-                    guard let calleeCost = effectiveCosts[edge.callee] else { continue }
-                    let amplified = multiplyByN(calleeCost)
-                    if orderOf(amplified) > orderOf(best) {
-                        best = amplified
-                    }
-                }
-
-                for edge in edges where !edge.insideLoop {
-                    guard let calleeCost = effectiveCosts[edge.callee] else { continue }
-                    if orderOf(calleeCost) > orderOf(best) {
-                        best = calleeCost
-                    }
-                }
+                let best = costThroughCallees(
+                    of: record.functionName, graph: graph,
+                    baseCost: baseCosts[record.functionName] ?? "O(1)",
+                    effectiveCosts: effectiveCosts)
 
                 if orderOf(best) > orderOf(nextCosts[record.functionName] ?? "O(1)") {
                     nextCosts[record.functionName] = best
@@ -92,6 +79,34 @@ struct CallGraphAmplifier {
         }
 
         return effectiveCosts
+    }
+
+    /// The dearer of `baseCost` and what one round of propagation through `function`'s callees
+    /// gives: a callee's cost times n when it is called inside a loop, as-is when it is not.
+    private static func costThroughCallees(
+        of function: String,
+        graph: CallGraph,
+        baseCost: String,
+        effectiveCosts: [String: String]
+    ) -> String {
+        let edges = graph.callees(of: function)
+        var best = baseCost
+
+        for edge in edges where edge.insideLoop {
+            guard let calleeCost = effectiveCosts[edge.callee] else { continue }
+            let amplified = multiplyByN(calleeCost)
+            if orderOf(amplified) > orderOf(best) {
+                best = amplified
+            }
+        }
+
+        for edge in edges where !edge.insideLoop {
+            guard let calleeCost = effectiveCosts[edge.callee] else { continue }
+            if orderOf(calleeCost) > orderOf(best) {
+                best = calleeCost
+            }
+        }
+        return best
     }
 
     private static func multiplyByN(_ calleeCost: String) -> String {

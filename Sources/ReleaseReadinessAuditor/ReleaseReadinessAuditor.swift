@@ -78,100 +78,14 @@ public struct ReleaseReadinessAuditor: QualityChecker, Sendable {
         let tags = gitTags(in: projectRoot)
 
         // 2. Check CHANGELOG
-        let changelogFullPath = (projectRoot as NSString).appendingPathComponent(config.changelogPath)
-        // SECURITY: CLI tool reads local project file — path derived from validated project root
-        if fileManager.fileExists(atPath: changelogFullPath) {
-            do {
-                let content = try String(contentsOfFile: changelogFullPath, encoding: .utf8)
-                diagnostics.append(
-                    contentsOf: Self.checkChangelog(content: content, version: version)
-                )
-                // The invariant, split into the three questions it used to conflate: is the
-                // version tagged, does the tag contain what it claims, and is the tag actually
-                // going to the remote. See `ReleaseTagInvariant`.
-                if config.checkVersionTagParity, let latest = Self.parseLatestChangelogVersion(content: content) {
-                    diagnostics += ReleaseTagInvariant.parity(
-                        version: latest, tags: tags, isBoundary: pushedRefs != nil)
-
-                    if let tag = ReleaseTagInvariant.matchingTag(for: latest, in: tags) {
-                        let publishing = pushedRefs?.contains {
-                            !$0.isDeletion && $0.tagName == tag
-                        } ?? false
-                        diagnostics += ReleaseTagInvariant.identity(
-                            version: latest, tag: tag,
-                            changelogAtTag: changelog(at: tag, path: config.changelogPath, in: projectRoot),
-                            isPublishing: publishing)
-                    }
-
-                    diagnostics += ReleaseTagInvariant.boundary(
-                        version: latest, tags: tags, pushedRefs: pushedRefs,
-                        remoteHasTag: { remoteHasTag($0, in: projectRoot) })
-                }
-            // logging: the error becomes a reported warning diagnostic — translated, not lost
-            } catch {
-                diagnostics.append(Diagnostic(
-                    severity: .warning,
-                    message: "Could not read CHANGELOG at \(config.changelogPath): \(error.localizedDescription)",
-                    filePath: changelogFullPath,
-                    ruleId: "release-changelog"
-                ))
-            }
-        } else {
-            diagnostics.append(Diagnostic(
-                severity: .warning,
-                message: "No CHANGELOG found at \(config.changelogPath)",
-                filePath: changelogFullPath,
-                ruleId: "release-changelog"
-            ))
-        }
+        diagnostics += changelogDiagnostics(projectRoot: projectRoot, config: config, version: version, tags: tags)
 
         // 2b. The soak a release requires, enforced where the tag is pushed. Silent for a package that has not opted in.
         diagnostics += SoakReleaseCheck.diagnostics(
             repository: projectRoot, pushedRefs: pushedRefs, soak: configuration.soak, now: now())
 
         // 3. Check README for markers
-        let allMarkers = Self.defaultMarkers + config.additionalMarkers
-        let readmeFullPath = (projectRoot as NSString).appendingPathComponent(config.readmePath)
-        // SECURITY: CLI tool reads local project file — path derived from validated project root
-        if fileManager.fileExists(atPath: readmeFullPath) {
-            do {
-                let content = try String(contentsOfFile: readmeFullPath, encoding: .utf8)
-                diagnostics.append(
-                    contentsOf: Self.checkReadme(
-                        content: content,
-                        markers: allMarkers,
-                        filePath: readmeFullPath
-                    )
-                )
-                // Every dependency version the README advertises must resolve to a tag.
-                if config.checkDependencyResolvability {
-                    let advertised = Self.parseReadmeDependencyVersions(content: content)
-                    diagnostics.append(
-                        contentsOf: Self.checkDependencyVersionsResolvable(
-                            readmeVersions: advertised,
-                            tags: tags,
-                            isBoundary: pushedRefs != nil,
-                            filePath: readmeFullPath
-                        )
-                    )
-                }
-            } catch {
-                Self.logger.warning("Could not read README at \(config.readmePath, privacy: .public): \(error.localizedDescription, privacy: .public)")
-                diagnostics.append(Diagnostic(
-                    severity: .warning,
-                    message: "Could not read README at \(config.readmePath): \(error.localizedDescription)",
-                    filePath: readmeFullPath,
-                    ruleId: "release-todo-readme"
-                ))
-            }
-        } else {
-            diagnostics.append(Diagnostic(
-                severity: .warning,
-                message: "No README found at \(config.readmePath)",
-                filePath: readmeFullPath,
-                ruleId: "release-todo-readme"
-            ))
-        }
+        diagnostics += readmeDiagnostics(projectRoot: projectRoot, config: config, tags: tags)
 
         // 4. Check source TODOs (only when requireIssueReference is true)
         if config.requireIssueReference {
@@ -214,6 +128,120 @@ public struct ReleaseReadinessAuditor: QualityChecker, Sendable {
     static let defaultMarkers = ["TODO", "FIXME", "HACK", "XXX", "PLACEHOLDER"]
 
     // MARK: - Changelog Checking
+
+    /// The CHANGELOG's own findings and, when it names a latest version, the release-tag
+    /// invariant's.
+    private func changelogDiagnostics(
+        projectRoot: String, config: ReleaseReadinessAuditorConfig, version: String?, tags: [String]
+    ) -> [Diagnostic] {
+        let changelogFullPath = (projectRoot as NSString).appendingPathComponent(config.changelogPath)
+        // SECURITY: CLI tool reads local project file — path derived from validated project root
+        guard FileManager.default.fileExists(atPath: changelogFullPath) else {
+            return [Diagnostic(
+                severity: .warning,
+                message: "No CHANGELOG found at \(config.changelogPath)",
+                filePath: changelogFullPath,
+                ruleId: "release-changelog"
+            )]
+        }
+        var diagnostics: [Diagnostic] = []
+        do {
+            let content = try String(contentsOfFile: changelogFullPath, encoding: .utf8)
+            diagnostics.append(
+                contentsOf: Self.checkChangelog(content: content, version: version)
+            )
+            // The invariant, split into the three questions it used to conflate: is the
+            // version tagged, does the tag contain what it claims, and is the tag actually
+            // going to the remote. See `ReleaseTagInvariant`.
+            if config.checkVersionTagParity, let latest = Self.parseLatestChangelogVersion(content: content) {
+                diagnostics += tagInvariantDiagnostics(
+                    latest: latest, tags: tags, changelogPath: config.changelogPath, projectRoot: projectRoot)
+            }
+        // logging: the error becomes a reported warning diagnostic — translated, not lost
+        } catch {
+            diagnostics.append(Diagnostic(
+                severity: .warning,
+                message: "Could not read CHANGELOG at \(config.changelogPath): \(error.localizedDescription)",
+                filePath: changelogFullPath,
+                ruleId: "release-changelog"
+            ))
+        }
+        return diagnostics
+    }
+
+    /// Whether `latest` is tagged, whether the tag holds what it claims, and whether it is
+    /// going to the remote.
+    private func tagInvariantDiagnostics(
+        latest: String, tags: [String], changelogPath: String, projectRoot: String
+    ) -> [Diagnostic] {
+        var diagnostics = ReleaseTagInvariant.parity(
+            version: latest, tags: tags, isBoundary: pushedRefs != nil)
+
+        if let tag = ReleaseTagInvariant.matchingTag(for: latest, in: tags) {
+            let publishing = pushedRefs?.contains {
+                !$0.isDeletion && $0.tagName == tag
+            } ?? false
+            diagnostics += ReleaseTagInvariant.identity(
+                version: latest, tag: tag,
+                changelogAtTag: changelog(at: tag, path: changelogPath, in: projectRoot),
+                isPublishing: publishing)
+        }
+
+        diagnostics += ReleaseTagInvariant.boundary(
+            version: latest, tags: tags, pushedRefs: pushedRefs,
+            remoteHasTag: { remoteHasTag($0, in: projectRoot) })
+        return diagnostics
+    }
+
+    /// The README's markers and, when configured, whether every dependency version it
+    /// advertises resolves to a tag.
+    private func readmeDiagnostics(
+        projectRoot: String, config: ReleaseReadinessAuditorConfig, tags: [String]
+    ) -> [Diagnostic] {
+        let allMarkers = Self.defaultMarkers + config.additionalMarkers
+        let readmeFullPath = (projectRoot as NSString).appendingPathComponent(config.readmePath)
+        // SECURITY: CLI tool reads local project file — path derived from validated project root
+        guard FileManager.default.fileExists(atPath: readmeFullPath) else {
+            return [Diagnostic(
+                severity: .warning,
+                message: "No README found at \(config.readmePath)",
+                filePath: readmeFullPath,
+                ruleId: "release-todo-readme"
+            )]
+        }
+        var diagnostics: [Diagnostic] = []
+        do {
+            let content = try String(contentsOfFile: readmeFullPath, encoding: .utf8)
+            diagnostics.append(
+                contentsOf: Self.checkReadme(
+                    content: content,
+                    markers: allMarkers,
+                    filePath: readmeFullPath
+                )
+            )
+            // Every dependency version the README advertises must resolve to a tag.
+            if config.checkDependencyResolvability {
+                let advertised = Self.parseReadmeDependencyVersions(content: content)
+                diagnostics.append(
+                    contentsOf: Self.checkDependencyVersionsResolvable(
+                        readmeVersions: advertised,
+                        tags: tags,
+                        isBoundary: pushedRefs != nil,
+                        filePath: readmeFullPath
+                    )
+                )
+            }
+        } catch {
+            Self.logger.warning("Could not read README at \(config.readmePath, privacy: .public): \(error.localizedDescription, privacy: .public)")
+            diagnostics.append(Diagnostic(
+                severity: .warning,
+                message: "Could not read README at \(config.readmePath): \(error.localizedDescription)",
+                filePath: readmeFullPath,
+                ruleId: "release-todo-readme"
+            ))
+        }
+        return diagnostics
+    }
 
     /// Checks changelog content for a matching version entry.
     ///

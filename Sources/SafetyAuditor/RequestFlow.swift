@@ -541,12 +541,7 @@ final class RequestFlowCollector: SyntaxVisitor {
             }
         }
         if let member = value.as(MemberAccessExprSyntax.self) {
-            guard let base = member.base else { return nil }
-            let name = member.declName.baseName.text
-            if base.as(DeclReferenceExprSyntax.self)?.baseName.text == "self" {
-                return Resolved(origin: .property(name), names: [name])
-            }
-            return Self.hostPreservingMembers.contains(name) ? deeper(base, inert: &inert) : nil
+            return Self.resolveMember(member, inert: &inert) { deeper($0, inert: &$1) }
         }
         if let call = value.as(FunctionCallExprSyntax.self) {
             return resolveCall(call, at: point, in: region, inert: &inert) { deeper($0, inert: &$1) }
@@ -558,15 +553,34 @@ final class RequestFlowCollector: SyntaxVisitor {
             return deeper(ternary.thenExpression, inert: &inert) ?? deeper(ternary.elseExpression, inert: &inert)
         }
         if let sequence = value.as(SequenceExprSyntax.self) {
-            // `a ?? b`, `c ? a : b`: the first operand that has an origin.
-            for element in sequence.elements {
-                if let ternary = element.as(UnresolvedTernaryExprSyntax.self) {
-                    if let found = deeper(ternary.thenExpression, inert: &inert) { return found }
-                    continue
-                }
-                if element.is(BinaryOperatorExprSyntax.self) { continue }
-                if let found = deeper(element, inert: &inert) { return found }
+            return Self.firstResolved(in: sequence, inert: &inert) { deeper($0, inert: &$1) }
+        }
+        return nil
+    }
+
+    /// `self.name` is a property; a host-preserving member of a value is that value.
+    private static func resolveMember(
+        _ member: MemberAccessExprSyntax, inert: inout Bool, deeper: (ExprSyntax, inout Bool) -> Resolved?
+    ) -> Resolved? {
+        guard let base = member.base else { return nil }
+        let name = member.declName.baseName.text
+        if base.as(DeclReferenceExprSyntax.self)?.baseName.text == "self" {
+            return Resolved(origin: .property(name), names: [name])
+        }
+        return hostPreservingMembers.contains(name) ? deeper(base, &inert) : nil
+    }
+
+    /// `a ?? b`, `c ? a : b`: the first operand that has an origin.
+    private static func firstResolved(
+        in sequence: SequenceExprSyntax, inert: inout Bool, deeper: (ExprSyntax, inout Bool) -> Resolved?
+    ) -> Resolved? {
+        for element in sequence.elements {
+            if let ternary = element.as(UnresolvedTernaryExprSyntax.self) {
+                if let found = deeper(ternary.thenExpression, &inert) { return found }
+                continue
             }
+            if element.is(BinaryOperatorExprSyntax.self) { continue }
+            if let found = deeper(element, &inert) { return found }
         }
         return nil
     }
@@ -601,36 +615,8 @@ final class RequestFlowCollector: SyntaxVisitor {
         _ call: FunctionCallExprSyntax, at point: Syntax, in region: Region, inert: inout Bool,
         deeper: (ExprSyntax, inout Bool) -> Resolved?
     ) -> Resolved? {
-        func argument(_ label: String) -> ExprSyntax? {
-            call.arguments.first { $0.label?.text == label }?.expression
-        }
         if let type = Self.constructedType(call) {
-            switch type {
-            case "URL", "NSURL":
-                if call.arguments.contains(where: { Self.fileLabels.contains($0.label?.text ?? "") }) {
-                    inert = true
-                    return nil
-                }
-                guard let string = argument("string") else { return nil }
-                return built(from: string, at: call, point: point, in: region, inert: &inert, deeper: deeper)
-            case "URLComponents":
-                if let string = argument("string") { return built(from: string, at: call, point: point, in: region, inert: &inert, deeper: deeper) }
-                return argument("url").flatMap { deeper($0, &inert) }
-            case "URLRequest", "NSMutableURLRequest":
-                guard var found = argument("url").flatMap({ deeper($0, &inert) }) else { return nil }
-                found.viaURLRequest = true
-                return found
-            case "HTTPClientRequest":
-                guard var found = argument("url").flatMap({ built(from: $0, at: call, point: point, in: region, inert: &inert, deeper: deeper) }) else {
-                    return nil
-                }
-                found.viaClientRequest = true
-                return found
-            case "URI":
-                return argument("string").flatMap { built(from: $0, at: call, point: point, in: region, inert: &inert, deeper: deeper) }
-            default:
-                return nil
-            }
+            return resolveConstruction(of: type, call, at: point, in: region, inert: &inert, deeper: deeper)
         }
         // `Array(urls.prefix(3))`, `Set(urls)`: a copy holds what it was copied from.
         if let type = call.calledExpression.as(DeclReferenceExprSyntax.self)?.baseName.text,
@@ -657,6 +643,42 @@ final class RequestFlowCollector: SyntaxVisitor {
             return deeper(base, &inert)
         }
         return producedResult(call)
+    }
+
+    /// The origin of a `URL`, `URLComponents`, `URLRequest`, `HTTPClientRequest` or `URI` construction.
+    private func resolveConstruction(
+        of type: String, _ call: FunctionCallExprSyntax, at point: Syntax, in region: Region, inert: inout Bool,
+        deeper: (ExprSyntax, inout Bool) -> Resolved?
+    ) -> Resolved? {
+        func argument(_ label: String) -> ExprSyntax? {
+            call.arguments.first { $0.label?.text == label }?.expression
+        }
+        switch type {
+        case "URL", "NSURL":
+            if call.arguments.contains(where: { Self.fileLabels.contains($0.label?.text ?? "") }) {
+                inert = true
+                return nil
+            }
+            guard let string = argument("string") else { return nil }
+            return built(from: string, at: call, point: point, in: region, inert: &inert, deeper: deeper)
+        case "URLComponents":
+            if let string = argument("string") { return built(from: string, at: call, point: point, in: region, inert: &inert, deeper: deeper) }
+            return argument("url").flatMap { deeper($0, &inert) }
+        case "URLRequest", "NSMutableURLRequest":
+            guard var found = argument("url").flatMap({ deeper($0, &inert) }) else { return nil }
+            found.viaURLRequest = true
+            return found
+        case "HTTPClientRequest":
+            guard var found = argument("url").flatMap({ built(from: $0, at: call, point: point, in: region, inert: &inert, deeper: deeper) }) else {
+                return nil
+            }
+            found.viaClientRequest = true
+            return found
+        case "URI":
+            return argument("string").flatMap { built(from: $0, at: call, point: point, in: region, inert: &inert, deeper: deeper) }
+        default:
+            return nil
+        }
     }
 
     /// `URL` for `URL(…)`, `URL.init(…)`; `nil` for anything that is not one of ``constructors``.
@@ -724,28 +746,60 @@ final class RequestFlowCollector: SyntaxVisitor {
                 secondStartsPath = startsPath(expression, at: point, in: region, depth: 0)
             }
         }
-        if let literal = string.as(StringLiteralExprSyntax.self) {
-            for segment in literal.segments {
-                if let text = segment.as(StringSegmentSyntax.self) {
-                    take(text: text.content.text)
-                } else if let hole = segment.as(ExpressionSegmentSyntax.self), hole.expressions.count == 1,
-                          let only = hole.expressions.first {
-                    take(only.expression)
-                } else {
-                    return nil
-                }
-            }
-        } else if let sequence = string.as(SequenceExprSyntax.self) {
-            for (index, element) in sequence.elements.enumerated() {
-                if index % 2 == 1 {
-                    guard element.as(BinaryOperatorExprSyntax.self)?.operator.text == "+" else { return nil }
-                } else {
-                    take(element)
-                }
+        guard let pieces = Self.pieces(of: string) else { return nil }
+        for piece in pieces {
+            switch piece {
+            case .text(let text): take(text: text)
+            case .expression(let expression): take(expression)
             }
         }
         guard let first, secondStartsPath == true else { return nil }
         return absoluteStringBase(first, at: point, in: region, depth: 0)
+    }
+
+    /// A piece of a string being built: literal text, or an expression whose value is spliced in.
+    private enum StringPiece {
+        case text(String)
+        case expression(ExprSyntax)
+    }
+
+    /// The pieces of an interpolated literal or a `+` chain, in order; empty for anything else,
+    /// and `nil` for a literal or chain that cannot be read piece by piece.
+    private static func pieces(of string: ExprSyntax) -> [StringPiece]? {
+        if let literal = string.as(StringLiteralExprSyntax.self) {
+            return pieces(ofLiteral: literal)
+        }
+        if let sequence = string.as(SequenceExprSyntax.self) {
+            return pieces(ofConcatenation: sequence)
+        }
+        return []
+    }
+
+    private static func pieces(ofLiteral literal: StringLiteralExprSyntax) -> [StringPiece]? {
+        var pieces: [StringPiece] = []
+        for segment in literal.segments {
+            if let text = segment.as(StringSegmentSyntax.self) {
+                pieces.append(.text(text.content.text))
+            } else if let hole = segment.as(ExpressionSegmentSyntax.self), hole.expressions.count == 1,
+                      let only = hole.expressions.first {
+                pieces.append(.expression(only.expression))
+            } else {
+                return nil
+            }
+        }
+        return pieces
+    }
+
+    private static func pieces(ofConcatenation sequence: SequenceExprSyntax) -> [StringPiece]? {
+        var pieces: [StringPiece] = []
+        for (index, element) in sequence.elements.enumerated() {
+            if index % 2 == 1 {
+                guard element.as(BinaryOperatorExprSyntax.self)?.operator.text == "+" else { return nil }
+            } else {
+                pieces.append(.expression(element))
+            }
+        }
+        return pieces
     }
 
     /// `u` for `u.absoluteString`, for a name bound to it, and for `u.absoluteString ?? constant`
@@ -761,24 +815,40 @@ final class RequestFlowCollector: SyntaxVisitor {
             return absoluteStringBase(binding.value, at: Syntax(binding.value), in: region, depth: depth + 1)
         }
         guard let sequence = value.as(SequenceExprSyntax.self) else { return nil }
-        var base: ExprSyntax?
+        return coalescedAbsoluteStringBase(sequence, at: point, in: region, depth: depth)
+    }
+
+    /// ``absoluteStringBase(_:at:in:depth:)`` for `u.absoluteString ?? constant`: the first
+    /// alternative that is a URL's `absoluteString`, provided every other names a whole host.
+    private func coalescedAbsoluteStringBase(
+        _ sequence: SequenceExprSyntax, at point: Syntax, in region: Region, depth: Int
+    ) -> ExprSyntax? {
+        var bases: [ExprSyntax] = []
         for (index, element) in sequence.elements.enumerated() {
             if index % 2 == 1 {
                 guard element.as(BinaryOperatorExprSyntax.self)?.operator.text == "??" else { return nil }
-            } else if let found = absoluteStringBase(element, at: point, in: region, depth: depth + 1) {
-                base = base ?? found
-            } else {
-                // Every alternative must be an address already: a constant that names its host.
-                let text: String?
-                if let literal = element.as(StringLiteralExprSyntax.self) {
-                    text = Self.plainText(of: literal)
-                } else {
-                    text = Self.constantName(of: element).flatMap { name in localStringConstants[name].flatMap { $0 } }
-                }
-                guard let text, Self.namesWholeHost(text + "/") else { return nil }
+                continue
             }
+            if let found = absoluteStringBase(element, at: point, in: region, depth: depth + 1) {
+                bases.append(found)
+                continue
+            }
+            // Every alternative must be an address already: a constant that names its host.
+            guard namesWholeHostConstant(element) else { return nil }
         }
-        return base
+        return bases.first
+    }
+
+    /// Whether `element` is a literal, or a same-file string constant, that names a whole host.
+    private func namesWholeHostConstant(_ element: ExprSyntax) -> Bool {
+        let text: String?
+        if let literal = element.as(StringLiteralExprSyntax.self) {
+            text = Self.plainText(of: literal)
+        } else {
+            text = Self.constantName(of: element).flatMap { name in localStringConstants[name].flatMap { $0 } }
+        }
+        guard let text else { return false }
+        return Self.namesWholeHost(text + "/")
     }
 
     /// Whether a piece of a string starts a path, a query or a fragment: a literal beginning
@@ -867,18 +937,25 @@ final class RequestFlowCollector: SyntaxVisitor {
         for segment in literal.segments {
             if let text = segment.as(StringSegmentSyntax.self)?.content.text {
                 if sawInput { rest += text } else { prefix += text }
-            } else if let hole = segment.as(ExpressionSegmentSyntax.self) {
-                if !sawInput, hole.expressions.count == 1, let only = hole.expressions.first,
-                   let name = Self.constantName(of: only.expression), let constant = localStringConstants[name] {
-                    // A name declared twice with different text is still a constant; which text
-                    // is unknown, so it stands in as an opaque piece of a host.
-                    prefix += constant ?? "x"
-                } else {
-                    sawInput = true
-                }
+            } else if !sawInput, let hole = segment.as(ExpressionSegmentSyntax.self), let constant = constantText(of: hole) {
+                prefix += constant
+            } else if segment.is(ExpressionSegmentSyntax.self) {
+                sawInput = true
             }
         }
         return !sawInput || Self.fixesHost(prefix: prefix, rest: rest)
+    }
+
+    /// The text of an interpolation that is a single same-file string constant.
+    ///
+    /// A name declared twice with different text is still a constant; which text is unknown, so
+    /// it stands in as an opaque piece of a host.
+    private func constantText(of hole: ExpressionSegmentSyntax) -> String? {
+        guard hole.expressions.count == 1, let only = hole.expressions.first,
+              let name = Self.constantName(of: only.expression), let constant = localStringConstants[name] else {
+            return nil
+        }
+        return constant ?? "x"
     }
 
     /// `"https://api.example.com/" + path`, `Self.baseURL + "/v1/" + id`: the leading literals and

@@ -38,15 +38,20 @@ public struct CoverageMap: Sendable {
                 starting.append(segments[index])
                 index += 1
             }
-            let wrappedRan = wrapped.map { $0.hasCount && !$0.isGap && $0.count > 0 } ?? false
-            let entryRan = starting.contains { $0.hasCount && $0.isRegionEntry && !$0.isGap && $0.count > 0 }
-            // A region that runs from the start of this line covers it like a wrapped one.
-            let startsAtColumnOne = starting.first.map { $0.column == 1 && $0.hasCount && !$0.isGap && $0.count > 0 } ?? false
-            let wrappedApplies = starting.first.map { $0.column > 1 } ?? true
-            if entryRan || startsAtColumnOne || (wrappedApplies && wrappedRan) { executed.insert(line) }
+            if isExecuted(starting: starting, wrapped: wrapped) { executed.insert(line) }
             if let last = starting.last { wrapped = last }
         }
         return executed
+    }
+
+    /// Whether a line ran, given the segments that start on it and the region active at its start.
+    private static func isExecuted(starting: [Segment], wrapped: Segment?) -> Bool {
+        let wrappedRan = wrapped.map { $0.hasCount && !$0.isGap && $0.count > 0 } ?? false
+        let entryRan = starting.contains { $0.hasCount && $0.isRegionEntry && !$0.isGap && $0.count > 0 }
+        // A region that runs from the start of this line covers it like a wrapped one.
+        let startsAtColumnOne = starting.first.map { $0.column == 1 && $0.hasCount && !$0.isGap && $0.count > 0 } ?? false
+        let wrappedApplies = starting.first.map { $0.column > 1 } ?? true
+        return entryRan || startsAtColumnOne || (wrappedApplies && wrappedRan)
     }
 
     struct Export: Decodable {

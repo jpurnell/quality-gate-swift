@@ -202,14 +202,23 @@ public enum ReleasePreflight {
                 continue
             }
 
-            for line in contents.lines {
-                let trimmed = line.drop(while: \.isWhitespace)
-                if trimmed.hasPrefix("//") || trimmed.hasPrefix("/*") || trimmed.hasPrefix("*") {
-                    continue
-                }
-                if line.contains(".version") { continue }
-                if let match = line.firstMatch(of: pattern) { return String(match.1) }
+            if let version = declaredVersion(in: contents, matching: pattern) { return version }
+        }
+        return nil
+    }
+
+    /// The first version `pattern` finds on a line of `contents` that is neither a comment nor
+    /// a `.version` assignment.
+    private static func declaredVersion(
+        in contents: String, matching pattern: Regex<(Substring, Substring)>
+    ) -> String? {
+        for line in contents.lines {
+            let trimmed = line.drop(while: \.isWhitespace)
+            if trimmed.hasPrefix("//") || trimmed.hasPrefix("/*") || trimmed.hasPrefix("*") {
+                continue
             }
+            if line.contains(".version") { continue }
+            if let match = line.firstMatch(of: pattern) { return String(match.1) }
         }
         return nil
     }

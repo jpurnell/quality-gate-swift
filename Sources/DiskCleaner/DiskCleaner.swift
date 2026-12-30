@@ -111,28 +111,10 @@ public struct DiskCleaner: Sendable {
         let targets = [buildPath] + findDirectories(named: ".docc-build", in: root)
         for target in targets where fileManager.fileExists(atPath: target) { // SAFETY: path derived from the project root
             let name = target.replacingOccurrences(of: root + "/", with: "")
-            let before = directorySize(at: target)
-            let freed: Int64
-            if dryRun {
-                if Remover().holdsTrackedFiles(target) {
-                    messages.append("Would keep \(name)/: git tracks files in it")
-                    continue
-                }
-                let spared = preserve.map { (root as NSString).appendingPathComponent($0) }
-                    .filter { $0 == target || $0.hasPrefix(target + "/") }
-                freed = spared.reduce(before) { $0 - directorySize(at: $1) }
-            } else {
-                switch Remover().remove(target, project: root, preserve: preserve) {
-                case .removed:
-                    freed = before - directorySize(at: target)
-                case .kept(let reason):
-                    messages.append("Kept \(name)/ (\(reason.rawValue))")
-                    continue
-                case .failed(let why):
-                    warnings.append("Could not remove \(name)/: \(why)")
-                    freed = before - directorySize(at: target)
-                }
-            }
+            guard let freed = reclaim(
+                target, named: name, root: root, preserve: preserve, dryRun: dryRun,
+                messages: &messages, warnings: &warnings)
+            else { continue }
             totalBytesFreed += freed
             messages.append("\(dryRun ? "Would remove" : "Removed") \(name)/ (\(formatBytes(freed)))")
         }
@@ -140,18 +122,7 @@ public struct DiskCleaner: Sendable {
         // Run git gc only when asked, and never while previewing.
         let gitPath = (root as NSString).appendingPathComponent(".git")
         if gcRequested, !dryRun, fileManager.fileExists(atPath: gitPath) { // SAFETY: checks .git in the project directory
-            let gitSizeBefore = directorySize(at: gitPath)
-
-            let gcResult = runGitGC(in: root)
-            if gcResult.success {
-                let freed = gitSizeBefore - directorySize(at: gitPath)
-                if freed > 0 {
-                    totalBytesFreed += freed
-                    messages.append("Git gc freed \(formatBytes(freed))")
-                }
-            } else if let error = gcResult.error {
-                warnings.append("Git gc failed: \(error)")
-            }
+            totalBytesFreed += collectGarbage(in: root, gitPath: gitPath, messages: &messages, warnings: &warnings)
         }
 
         if totalBytesFreed > 0 {
@@ -170,6 +141,54 @@ public struct DiskCleaner: Sendable {
     }
 
     // MARK: - Private Implementation
+
+    /// Removes one build directory, or measures what removing it would free.
+    ///
+    /// - Returns: The bytes freed (or recoverable), or `nil` when the directory is kept.
+    private func reclaim(
+        _ target: String, named name: String, root: String, preserve: [String], dryRun: Bool,
+        messages: inout [String], warnings: inout [String]
+    ) -> Int64? {
+        let before = directorySize(at: target)
+        guard !dryRun else {
+            if Remover().holdsTrackedFiles(target) {
+                messages.append("Would keep \(name)/: git tracks files in it")
+                return nil
+            }
+            let spared = preserve.map { (root as NSString).appendingPathComponent($0) }
+                .filter { $0 == target || $0.hasPrefix(target + "/") }
+            return spared.reduce(before) { $0 - directorySize(at: $1) }
+        }
+        switch Remover().remove(target, project: root, preserve: preserve) {
+        case .removed:
+            return before - directorySize(at: target)
+        case .kept(let reason):
+            messages.append("Kept \(name)/ (\(reason.rawValue))")
+            return nil
+        case .failed(let why):
+            warnings.append("Could not remove \(name)/: \(why)")
+            return before - directorySize(at: target)
+        }
+    }
+
+    /// Runs `git gc` and reports what it freed; zero when it freed nothing or failed.
+    private func collectGarbage(
+        in root: String, gitPath: String, messages: inout [String], warnings: inout [String]
+    ) -> Int64 {
+        let gitSizeBefore = directorySize(at: gitPath)
+
+        let gcResult = runGitGC(in: root)
+        if gcResult.success {
+            let freed = gitSizeBefore - directorySize(at: gitPath)
+            if freed > 0 {
+                messages.append("Git gc freed \(formatBytes(freed))")
+                return freed
+            }
+        } else if let error = gcResult.error {
+            warnings.append("Git gc failed: \(error)")
+        }
+        return 0
+    }
 
     private func findDirectories(named name: String, in path: String) -> [String] {
         var results: [String] = []

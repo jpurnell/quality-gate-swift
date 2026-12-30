@@ -377,40 +377,44 @@ final class ConcurrencyVisitor: SyntaxVisitor {
             guard let varDecl = member.decl.as(VariableDeclSyntax.self) else { continue }
             // Skip computed properties (have accessor block).
             for binding in varDecl.bindings {
-                let isStored = binding.accessorBlock == nil
-                guard isStored else { continue }
-                guard let pattern = binding.pattern.as(IdentifierPatternSyntax.self) else { continue }
-                let name = pattern.identifier.text
-                let line = startLine(of: Syntax(binding))
-
-                let isVar = varDecl.bindingSpecifier.text == "var"
-                if isVar {
-                    diagnostics.append(Diagnostic(
-                        severity: .error,
-                        message: "Sendable class has mutable stored property '\(name)'; declare it 'let' or use @unchecked Sendable with a justification",
-                        filePath: fileName,
-                        lineNumber: line,
-                        columnNumber: 1,
-                        ruleId: "concurrency.sendable-class-mutable-state",
-                        suggestedFix: "Make '\(name)' immutable, or move synchronization out of band."
-                    ))
-                } else {
-                    // let property: check if it's a non-Sendable closure type
-                    if let typeAnnotation = binding.typeAnnotation,
-                       isNonSendableClosureType(typeAnnotation.type) {
-                        diagnostics.append(Diagnostic(
-                            severity: .error,
-                            message: "Sendable class has stored closure property '\(name)' that is not @Sendable",
-                            filePath: fileName,
-                            lineNumber: line,
-                            columnNumber: 1,
-                            ruleId: "concurrency.sendable-class-non-sendable-property",
-                            suggestedFix: "Mark the closure type as @Sendable, or store a Sendable wrapper instead."
-                        ))
-                    }
-                }
+                checkSendableClassBinding(binding, isVar: varDecl.bindingSpecifier.text == "var")
             }
         }
+    }
+
+    /// One stored binding of a Sendable class: a `var` is mutable state, a `let` of a non-`@Sendable` closure type is
+    /// a non-Sendable property.
+    private func checkSendableClassBinding(_ binding: PatternBindingSyntax, isVar: Bool) {
+        let isStored = binding.accessorBlock == nil
+        guard isStored else { return }
+        guard let pattern = binding.pattern.as(IdentifierPatternSyntax.self) else { return }
+        let name = pattern.identifier.text
+        let line = startLine(of: Syntax(binding))
+
+        if isVar {
+            diagnostics.append(Diagnostic(
+                severity: .error,
+                message: "Sendable class has mutable stored property '\(name)'; declare it 'let' or use @unchecked Sendable with a justification",
+                filePath: fileName,
+                lineNumber: line,
+                columnNumber: 1,
+                ruleId: "concurrency.sendable-class-mutable-state",
+                suggestedFix: "Make '\(name)' immutable, or move synchronization out of band."
+            ))
+            return
+        }
+        // let property: check if it's a non-Sendable closure type
+        guard let typeAnnotation = binding.typeAnnotation,
+              isNonSendableClosureType(typeAnnotation.type) else { return }
+        diagnostics.append(Diagnostic(
+            severity: .error,
+            message: "Sendable class has stored closure property '\(name)' that is not @Sendable",
+            filePath: fileName,
+            lineNumber: line,
+            columnNumber: 1,
+            ruleId: "concurrency.sendable-class-non-sendable-property",
+            suggestedFix: "Mark the closure type as @Sendable, or store a Sendable wrapper instead."
+        ))
     }
 
     private func isNonSendableClosureType(_ type: TypeSyntax) -> Bool {
@@ -492,30 +496,31 @@ final class ConcurrencyVisitor: SyntaxVisitor {
         guard let member = call.calledExpression.as(MemberAccessExprSyntax.self) else { return false }
         let methodName = member.declName.baseName.text
         guard methodName == "async" || methodName == "sync" || methodName == "asyncAfter" else { return false }
-        // Walk back through the receiver chain to find DispatchQueue at the root.
-        var current: ExprSyntax? = member.base
+        return receiverChainRootsAtDispatchQueue(member.base)
+    }
+
+    /// Walks back through a receiver chain (`.main`, `.global()`, `DispatchQueue(label:)`) to find `DispatchQueue` at
+    /// the root.
+    private func receiverChainRootsAtDispatchQueue(_ base: ExprSyntax?) -> Bool {
+        var current: ExprSyntax? = base
         while let expr = current {
-            if let ident = expr.as(DeclReferenceExprSyntax.self), ident.baseName.text == "DispatchQueue" {
-                return true
-            }
+            if isDispatchQueueReference(expr) { return true }
             if let inner = expr.as(MemberAccessExprSyntax.self) {
                 current = inner.base
                 continue
             }
-            if let funcCall = expr.as(FunctionCallExprSyntax.self) {
-                if let calleeMember = funcCall.calledExpression.as(MemberAccessExprSyntax.self) {
-                    current = calleeMember.base
-                    continue
-                }
-                if let calleeIdent = funcCall.calledExpression.as(DeclReferenceExprSyntax.self),
-                   calleeIdent.baseName.text == "DispatchQueue" {
-                    return true
-                }
-                return false
+            guard let funcCall = expr.as(FunctionCallExprSyntax.self) else { return false }
+            if let calleeMember = funcCall.calledExpression.as(MemberAccessExprSyntax.self) {
+                current = calleeMember.base
+                continue
             }
-            return false
+            return isDispatchQueueReference(funcCall.calledExpression)
         }
         return false
+    }
+
+    private func isDispatchQueueReference(_ expr: ExprSyntax) -> Bool {
+        expr.as(DeclReferenceExprSyntax.self)?.baseName.text == "DispatchQueue"
     }
 
     // MARK: - Source-level helpers
@@ -532,31 +537,39 @@ final class ConcurrencyVisitor: SyntaxVisitor {
     /// recorded. One that passes used to leave no trace at all: a comment at each call site
     /// read "suppress without override record".
     private func isJustified(line: Int, ruleId: String) -> Bool {
-        let zeroIndexed = line - 1
-        if zeroIndexed >= 0 && zeroIndexed < sourceLines.count {
-            let lineText = sourceLines[zeroIndexed]
-            if let commentRange = lineText.range(of: "//") {
-                let commentText = String(lineText[commentRange.upperBound...])
-                if commentText.contains(justificationKeyword) {
-                    let trimmed = commentText.trimmingCharacters(in: .whitespaces)
-                    if emitQualityDiagnosticsIfNeeded(justificationText: trimmed, line: line) {
-                        recordAcknowledgement(ruleId: ruleId, line: line, markerLine: line, comment: trimmed)
-                    }
-                    return true
-                }
+        if let trimmed = inlineJustification(line: line) {
+            if emitQualityDiagnosticsIfNeeded(justificationText: trimmed, line: line) {
+                recordAcknowledgement(ruleId: ruleId, line: line, markerLine: line, comment: trimmed)
             }
+            return true
         }
-        let aboveIndex = zeroIndexed - 1
-        if aboveIndex >= 0 && aboveIndex < sourceLines.count {
-            let prev = sourceLines[aboveIndex].trimmingCharacters(in: .whitespaces)
-            if prev.hasPrefix("//") && prev.contains(justificationKeyword) {
-                if emitQualityDiagnosticsIfNeeded(justificationText: prev, line: line) {
-                    recordAcknowledgement(ruleId: ruleId, line: line, markerLine: line - 1, comment: prev)
-                }
-                return true
+        if let prev = justificationAbove(line: line) {
+            if emitQualityDiagnosticsIfNeeded(justificationText: prev, line: line) {
+                recordAcknowledgement(ruleId: ruleId, line: line, markerLine: line - 1, comment: prev)
             }
+            return true
         }
         return false
+    }
+
+    /// The trimmed text of a trailing `//` comment on `line` that carries the justification keyword, or `nil`.
+    private func inlineJustification(line: Int) -> String? {
+        let zeroIndexed = line - 1
+        guard zeroIndexed >= 0 && zeroIndexed < sourceLines.count else { return nil }
+        let lineText = sourceLines[zeroIndexed]
+        guard let commentRange = lineText.range(of: "//") else { return nil }
+        let commentText = String(lineText[commentRange.upperBound...])
+        guard commentText.contains(justificationKeyword) else { return nil }
+        return commentText.trimmingCharacters(in: .whitespaces)
+    }
+
+    /// The trimmed line above `line` when it is a `//` comment carrying the justification keyword, or `nil`.
+    private func justificationAbove(line: Int) -> String? {
+        let aboveIndex = line - 2
+        guard aboveIndex >= 0 && aboveIndex < sourceLines.count else { return nil }
+        let prev = sourceLines[aboveIndex].trimmingCharacters(in: .whitespaces)
+        guard prev.hasPrefix("//") && prev.contains(justificationKeyword) else { return nil }
+        return prev
     }
 
     private func recordAcknowledgement(ruleId: String, line: Int, markerLine: Int, comment: String) {

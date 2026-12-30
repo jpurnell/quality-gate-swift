@@ -265,31 +265,39 @@ enum FallbackTypes {
         parameters: GenericParameterClauseSyntax?,
         whereClause: GenericWhereClauseSyntax?
     ) -> Set<String> {
-        var names: Set<String> = []
+        genericFloatingPointNames(in: parameters)
+            .union(genericFloatingPointNames(in: whereClause))
+    }
 
-        if let parameters {
-            for parameter in parameters.parameters {
-                guard let inherited = parameter.inheritedType else { continue }
-                if namesFloatingPointProtocol(inherited.trimmedDescription) {
-                    names.insert(parameter.name.text)
-                }
+    /// The `<T: Real>` parameters of a generic clause.
+    private static func genericFloatingPointNames(in parameters: GenericParameterClauseSyntax?) -> Set<String> {
+        guard let parameters else { return [] }
+        var names: Set<String> = []
+        for parameter in parameters.parameters {
+            guard let inherited = parameter.inheritedType else { continue }
+            if namesFloatingPointProtocol(inherited.trimmedDescription) {
+                names.insert(parameter.name.text)
             }
         }
+        return names
+    }
 
-        if let whereClause {
-            for requirement in whereClause.requirements {
-                switch requirement.requirement {
-                case .conformanceRequirement(let conformance):
-                    if namesFloatingPointProtocol(conformance.rightType.trimmedDescription) {
-                        names.insert(conformance.leftType.trimmedDescription)
-                    }
-                case .sameTypeRequirement(let sameType):
-                    if floatingPointTypeNames.contains(sameType.rightType.trimmedDescription) {
-                        names.insert(sameType.leftType.trimmedDescription)
-                    }
-                case .layoutRequirement:
-                    continue
+    /// The names a `where` clause constrains to floating-point, `T == Double` included.
+    private static func genericFloatingPointNames(in whereClause: GenericWhereClauseSyntax?) -> Set<String> {
+        guard let whereClause else { return [] }
+        var names: Set<String> = []
+        for requirement in whereClause.requirements {
+            switch requirement.requirement {
+            case .conformanceRequirement(let conformance):
+                if namesFloatingPointProtocol(conformance.rightType.trimmedDescription) {
+                    names.insert(conformance.leftType.trimmedDescription)
                 }
+            case .sameTypeRequirement(let sameType):
+                if floatingPointTypeNames.contains(sameType.rightType.trimmedDescription) {
+                    names.insert(sameType.leftType.trimmedDescription)
+                }
+            case .layoutRequirement:
+                continue
             }
         }
         return names
@@ -508,26 +516,32 @@ final class FallbackDeclarationCollector: SyntaxVisitor {
             let name = pattern.identifier.text
             recordConstant(name, binding: binding, in: node)
 
-            if FallbackTypes.isLiteralConstant(binding, in: node) {
-                let annotated = binding.typeAnnotation.map {
-                    FallbackTypes.kind(ofTypeText: $0.type.trimmedDescription, genericNames: genericNames)
-                }
-                let isFloatingPoint = annotated == .floatingPoint
-                    || binding.initializer?.value.is(FloatLiteralExprSyntax.self) == true
-                recordMember(name, kind: isFloatingPoint ? .finiteFloatingPoint : .other)
-            } else if let annotation = binding.typeAnnotation {
-                let kind = FallbackTypes.kind(
-                    ofTypeText: annotation.type.trimmedDescription,
-                    genericNames: genericNames
-                )
-                recordMember(name, kind: kind)
-            } else if binding.initializer?.value.is(FloatLiteralExprSyntax.self) == true {
-                recordMember(name, kind: .floatingPoint)
-            } else {
-                recordMember(name, kind: .other)
-            }
+            recordMember(name, kind: memberKind(of: binding, in: node))
         }
         return .visitChildren
+    }
+
+    /// The kind a member binding declares: a literal constant is finite if floating-point;
+    /// otherwise its annotation decides, or a float literal initialiser, or nothing.
+    private func memberKind(of binding: PatternBindingSyntax, in node: VariableDeclSyntax) -> FallbackTypeKind {
+        if FallbackTypes.isLiteralConstant(binding, in: node) {
+            let annotated = binding.typeAnnotation.map {
+                FallbackTypes.kind(ofTypeText: $0.type.trimmedDescription, genericNames: genericNames)
+            }
+            let isFloatingPoint = annotated == .floatingPoint
+                || binding.initializer?.value.is(FloatLiteralExprSyntax.self) == true
+            return isFloatingPoint ? .finiteFloatingPoint : .other
+        }
+        if let annotation = binding.typeAnnotation {
+            return FallbackTypes.kind(
+                ofTypeText: annotation.type.trimmedDescription,
+                genericNames: genericNames
+            )
+        }
+        if binding.initializer?.value.is(FloatLiteralExprSyntax.self) == true {
+            return .floatingPoint
+        }
+        return .other
     }
 
     override func visit(_ node: TupleTypeElementSyntax) -> SyntaxVisitorContinueKind {

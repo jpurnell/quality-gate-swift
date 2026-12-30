@@ -27,21 +27,8 @@ public enum HookScan {
     public static func commitMessage(
         _ message: String, author: String?, committer: String?, forbidden: [String], matcher: LineMatcher
     ) -> [DisclosureFinding] {
-        var findings: [DisclosureFinding] = []
         let lines = authored(message)
-        let forbiddenKeys = Set(forbidden.map { $0.lowercased() })
-        if !forbiddenKeys.isEmpty {
-            let text = lines.joined(separator: "\n")
-            let carried = Set(StructuralRules.trailerKeys(in: text)).intersection(forbiddenKeys)
-            if !carried.isEmpty, let last = lastParagraphStart(lines) {
-                for index in last..<lines.count {
-                    guard let colon = lines[index].firstIndex(of: ":") else { continue }
-                    if carried.contains(lines[index][lines[index].startIndex..<colon].lowercased()) {
-                        findings.append(DisclosureFinding(.trailer, line: index + 1))
-                    }
-                }
-            }
-        }
+        var findings = forbiddenTrailers(in: lines, forbidden: forbidden)
         var seen = Set<String>()
         for identity in [author, committer] {
             guard let email = address(inIdentity: identity), !StructuralRules.isNoReply(email), seen.insert(email.lowercased()).inserted
@@ -52,6 +39,23 @@ public enum HookScan {
             for hit in matcher.classify(String(line)) {
                 findings.append(DisclosureFinding(
                     hit.disclosureClass, line: index + 1, termOrdinal: hit.termOrdinal, derivedSource: hit.derivedSource))
+            }
+        }
+        return findings
+    }
+
+    /// A finding for each line of the trailer block that carries a forbidden key.
+    private static func forbiddenTrailers(in lines: [Substring], forbidden: [String]) -> [DisclosureFinding] {
+        let forbiddenKeys = Set(forbidden.map { $0.lowercased() })
+        guard !forbiddenKeys.isEmpty else { return [] }
+        let text = lines.joined(separator: "\n")
+        let carried = Set(StructuralRules.trailerKeys(in: text)).intersection(forbiddenKeys)
+        guard !carried.isEmpty, let last = lastParagraphStart(lines) else { return [] }
+        var findings: [DisclosureFinding] = []
+        for index in last..<lines.count {
+            guard let colon = lines[index].firstIndex(of: ":") else { continue }
+            if carried.contains(lines[index][lines[index].startIndex..<colon].lowercased()) {
+                findings.append(DisclosureFinding(.trailer, line: index + 1))
             }
         }
         return findings

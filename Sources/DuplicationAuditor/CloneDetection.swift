@@ -182,60 +182,79 @@ enum CloneDetector {
             }
         }
 
-        struct GroupKey: Hashable {
-            let fileA: Int
-            let fileB: Int
-            let delta: Int
+        let groups = seedGroups(occurrences)
+
+        var pairs: [ClonePair] = []
+        for (key, startSet) in groups {
+            pairs += maximalBlocks(key: key, starts: startSet.sorted(), window: window)
         }
 
+        return pairs.sorted(by: isCanonicallyOrdered)
+    }
+
+    /// A pair of files and the offset between aligned seed windows in them.
+    private struct SeedGroupKey: Hashable {
+        let fileA: Int
+        let fileB: Int
+        let delta: Int
+    }
+
+    /// The seed windows that share a hash, grouped by (fileA, fileB, alignment offset), each
+    /// group holding the starts in file A.
+    private static func seedGroups(
+        _ occurrences: [UInt64: [(file: Int, start: Int)]]
+    ) -> [SeedGroupKey: Set<Int>] {
         // Occurrence lists are built in (file, start) ascending order, so
         // every generated pair is already canonical.
-        var groups: [GroupKey: Set<Int>] = [:]
+        var groups: [SeedGroupKey: Set<Int>] = [:]
         for list in occurrences.values where list.count >= 2 {
             for i in 0..<(list.count - 1) {
                 for j in (i + 1)..<list.count {
                     let a = list[i]
                     let b = list[j]
-                    let key = GroupKey(fileA: a.file, fileB: b.file, delta: b.start - a.start)
+                    let key = SeedGroupKey(fileA: a.file, fileB: b.file, delta: b.start - a.start)
                     groups[key, default: []].insert(a.start)
                 }
             }
         }
+        return groups
+    }
 
+    /// Merges a group's sorted seed starts into maximal contiguous runs, one pair per run.
+    private static func maximalBlocks(key: SeedGroupKey, starts: [Int], window: Int) -> [ClonePair] {
         var pairs: [ClonePair] = []
-        for (key, startSet) in groups {
-            let starts = startSet.sorted()
-            var index = 0
-            while index < starts.count {
-                let runBegin = starts[index]
-                var runEnd = runBegin
-                while index + 1 < starts.count, starts[index + 1] == runEnd + 1 {
-                    index += 1
-                    runEnd = starts[index]
-                }
+        var index = 0
+        while index < starts.count {
+            let runBegin = starts[index]
+            var runEnd = runBegin
+            while index + 1 < starts.count, starts[index + 1] == runEnd + 1 {
                 index += 1
-                let tokenCount = runEnd - runBegin + window
-                let startA = runBegin
-                let startB = runBegin + key.delta
-                // A block must not overlap its partner (same-file self-match).
-                if key.fileA == key.fileB, startB < startA + tokenCount { continue }
-                pairs.append(ClonePair(
-                    fileA: key.fileA,
-                    startA: startA,
-                    fileB: key.fileB,
-                    startB: startB,
-                    tokenCount: tokenCount
-                ))
+                runEnd = starts[index]
             }
+            index += 1
+            let tokenCount = runEnd - runBegin + window
+            let startA = runBegin
+            let startB = runBegin + key.delta
+            // A block must not overlap its partner (same-file self-match).
+            if key.fileA == key.fileB, startB < startA + tokenCount { continue }
+            pairs.append(ClonePair(
+                fileA: key.fileA,
+                startA: startA,
+                fileB: key.fileB,
+                startB: startB,
+                tokenCount: tokenCount
+            ))
         }
+        return pairs
+    }
 
-        return pairs.sorted { lhs, rhs in
-            if lhs.fileA != rhs.fileA { return lhs.fileA < rhs.fileA }
-            if lhs.startA != rhs.startA { return lhs.startA < rhs.startA }
-            if lhs.fileB != rhs.fileB { return lhs.fileB < rhs.fileB }
-            if lhs.startB != rhs.startB { return lhs.startB < rhs.startB }
-            return lhs.tokenCount < rhs.tokenCount
-        }
+    /// Orders pairs by (fileA, startA, fileB, startB, tokenCount).
+    private static func isCanonicallyOrdered(_ lhs: ClonePair, _ rhs: ClonePair) -> Bool {
+        if lhs.fileA != rhs.fileA { return lhs.fileA < rhs.fileA }
+        if lhs.startA != rhs.startA { return lhs.startA < rhs.startA }
+        if lhs.fileB != rhs.fileB { return lhs.fileB < rhs.fileB }
+        if lhs.startB != rhs.startB { return lhs.startB < rhs.startB }
+        return lhs.tokenCount < rhs.tokenCount
     }
 
     /// One member block of a clone class: a maximal duplicated span in one file.

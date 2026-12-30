@@ -14,6 +14,29 @@ public enum DashboardRenderer: Sendable {
     public static func renderPortfolio(_ portfolio: PortfolioSummary, projects: [ProjectSummary], pulse: InstitutionalPulse? = nil) -> String {
         var lines: [String] = []
 
+        lines.append(contentsOf: portfolioHeader(portfolio, pulse: pulse))
+
+        let active = projects.filter { $0.lifecycle == .active }
+        let sunset = projects.filter { $0.lifecycle == .sunset }
+
+        lines.append(contentsOf: activeProjectTable(active))
+        lines.append(contentsOf: worstCheckerLines(portfolio))
+        lines.append(contentsOf: sunsetProjectLines(sunset))
+
+        if let pulse {
+            lines.append("  ─────────────────────────────────────────────────────")
+            lines.append("")
+            lines.append(contentsOf: pulseOverviewLines(pulse))
+            lines.append("")
+            lines.append(contentsOf: pulseDetailLines(pulse))
+        }
+
+        return lines.joined(separator: "\n")
+    }
+
+    /// Title banner, status counts and the one-line pulse summary.
+    private static func portfolioHeader(_ portfolio: PortfolioSummary, pulse: InstitutionalPulse?) -> [String] {
+        var lines: [String] = []
         lines.append("═══════════════════════════════════════════════")
         lines.append("  IJS Portfolio Dashboard")
         lines.append("═══════════════════════════════════════════════")
@@ -32,117 +55,144 @@ public enum DashboardRenderer: Sendable {
         }
 
         lines.append("")
+        return lines
+    }
 
-        let active = projects.filter { $0.lifecycle == .active }
-        let sunset = projects.filter { $0.lifecycle == .sunset }
+    /// The active projects, best pass rate first.
+    private static func activeProjectTable(_ active: [ProjectSummary]) -> [String] {
+        guard !active.isEmpty else { return [] }
+        var lines: [String] = []
+        lines.append("  Project                  Status   Pass Rate   Runs")
+        lines.append("  ─────────────────────────────────────────────────────")
+        for project in active.sorted(by: { $0.passRate > $1.passRate }) {
+            let status = project.gateStatus.symbol.padding(toLength: 2, withPad: " ", startingAt: 0)
+            let rate = formatPercent(project.passRate)
+            let name = project.projectID.prefix(24).padding(toLength: 24, withPad: " ", startingAt: 0)
+            lines.append("  \(name)  \(status)     \(rate.padding(toLength: 10, withPad: " ", startingAt: 0))  \(project.runCount)")
+        }
+        lines.append("")
+        return lines
+    }
 
-        if !active.isEmpty {
-            lines.append("  Project                  Status   Pass Rate   Runs")
-            lines.append("  ─────────────────────────────────────────────────────")
-            for project in active.sorted(by: { $0.passRate > $1.passRate }) {
-                let status = project.gateStatus.symbol.padding(toLength: 2, withPad: " ", startingAt: 0)
-                let rate = formatPercent(project.passRate)
-                let name = project.projectID.prefix(24).padding(toLength: 24, withPad: " ", startingAt: 0)
-                lines.append("  \(name)  \(status)     \(rate.padding(toLength: 10, withPad: " ", startingAt: 0))  \(project.runCount)")
+    /// The five worst checkers across the portfolio.
+    private static func worstCheckerLines(_ portfolio: PortfolioSummary) -> [String] {
+        guard !portfolio.worstCheckers.isEmpty else { return [] }
+        var lines = ["  Worst Checkers (across portfolio):"]
+        for checker in portfolio.worstCheckers.prefix(5) {
+            lines.append("    - \(checker)")
+        }
+        lines.append("")
+        return lines
+    }
+
+    /// Sunset project names, three to a line.
+    private static func sunsetProjectLines(_ sunset: [ProjectSummary]) -> [String] {
+        guard !sunset.isEmpty else { return [] }
+        var lines: [String] = []
+        lines.append("  ─────────────────────────────────────────────────────")
+        lines.append("  Sunset Projects (\(sunset.count)):")
+        let names = sunset.sorted(by: { $0.projectID < $1.projectID }).map(\.projectID)
+        for chunk in stride(from: 0, to: names.count, by: 3) {
+            let end = min(chunk + 3, names.count)
+            lines.append("    " + names[chunk..<end].joined(separator: ", "))
+        }
+        lines.append("")
+        return lines
+    }
+
+    /// Tier counts, weighted-score summary, trajectory counts and group pass rates.
+    private static func pulseOverviewLines(_ pulse: InstitutionalPulse) -> [String] {
+        var lines: [String] = []
+        if let line = tierCountLine(pulse) {
+            lines.append(line)
+        }
+
+        if let line = weightedScoreLine(pulse) {
+            lines.append(line)
+        }
+
+        if let line = trajectoryCountLine(pulse) {
+            lines.append(line)
+        }
+
+        if let gs = pulse.groupSnapshots, !gs.isEmpty {
+            lines.append("  Groups:")
+            for group in gs.keys.sorted() {
+                guard let snaps = gs[group], let latest = snaps.sorted(by: { $0.date < $1.date }).last else { continue }
+                let pct = Int((latest.passRate * 100).rounded())
+                lines.append("    \(group): \(pct)% (\(latest.gateRuns) runs)")
+            }
+        }
+        return lines
+    }
+
+    /// Projects per tier, in tier order, or `nil` when the pulse has no tiers.
+    private static func tierCountLine(_ pulse: InstitutionalPulse) -> String? {
+        guard let tiers = pulse.projectTiers, !tiers.isEmpty else { return nil }
+        var tierCounts: [ProjectTier: Int] = [:]
+        for tier in tiers.values { tierCounts[tier, default: 0] += 1 }
+        let ordered: [ProjectTier] = [.active, .baseline, .firstContact, .atRisk, .dormant]
+        let parts = ordered.compactMap { tier -> String? in
+            guard let count = tierCounts[tier], count > 0 else { return nil }
+            return "\(count) \(tier.rawValue)"
+        }
+        return "  Tiers: \(parts.joined(separator: "  "))"
+    }
+
+    /// Projects per trajectory direction, or `nil` when the pulse has no trajectories.
+    private static func trajectoryCountLine(_ pulse: InstitutionalPulse) -> String? {
+        guard let trajs = pulse.projectTrajectories, !trajs.isEmpty else { return nil }
+        var dirCounts: [String: Int] = [:]
+        for t in trajs { dirCounts[t.direction.rawValue, default: 0] += 1 }
+        let ordered = ["improving", "stable", "declining", "insufficient"]
+        let parts = ordered.compactMap { dir -> String? in
+            guard let count = dirCounts[dir], count > 0 else { return nil }
+            return "\(count) \(dir)"
+        }
+        return "  Trajectories: \(parts.joined(separator: "  "))"
+    }
+
+    /// Mean and range of the weighted scores, or `nil` when there are none.
+    private static func weightedScoreLine(_ pulse: InstitutionalPulse) -> String? {
+        guard let ws = pulse.statistics.weightedScores else { return nil }
+        let vals = ws.values.sorted()
+        let count = Double(vals.count)
+        guard count > 0 else { return nil }
+        let mean = vals.reduce(0, +) / count
+        let meanStr = mean.formatted(.number.precision(.fractionLength(3)))
+        let minStr = (vals.first ?? 0).formatted(.number.precision(.fractionLength(3)))
+        let maxStr = (vals.last ?? 0).formatted(.number.precision(.fractionLength(3)))
+        return "  Weighted Score: mean \(meanStr)  range \(minStr)–\(maxStr)"
+    }
+
+    /// Violation clusters, anomalies and the narrative.
+    private static func pulseDetailLines(_ pulse: InstitutionalPulse) -> [String] {
+        var lines: [String] = []
+        if !pulse.violationClusters.isEmpty {
+            lines.append("  Violation Clusters:")
+            for cluster in pulse.violationClusters.prefix(5) {
+                let recurring = cluster.isRecurring ? " [RECURRING]" : ""
+                lines.append("    ✗ \(cluster.ruleId)  \(cluster.occurrenceCount)x across \(cluster.affectedProjectCount) project(s)\(recurring)")
             }
             lines.append("")
         }
 
-        if !portfolio.worstCheckers.isEmpty {
-            lines.append("  Worst Checkers (across portfolio):")
-            for checker in portfolio.worstCheckers.prefix(5) {
-                lines.append("    - \(checker)")
+        if !pulse.statistics.anomalies.isEmpty {
+            lines.append("  Anomalies:")
+            for anomaly in pulse.statistics.anomalies {
+                let direction = anomaly.direction == .negative ? "↓" : "↑"
+                let zStr = abs(anomaly.zScore).formatted(.number.precision(.fractionLength(2)))
+                lines.append("    ⚠ \(anomaly.metric): z=\(zStr) (\(anomaly.severity.rawValue), \(direction))")
             }
             lines.append("")
         }
 
-        if !sunset.isEmpty {
-            lines.append("  ─────────────────────────────────────────────────────")
-            lines.append("  Sunset Projects (\(sunset.count)):")
-            let names = sunset.sorted(by: { $0.projectID < $1.projectID }).map(\.projectID)
-            for chunk in stride(from: 0, to: names.count, by: 3) {
-                let end = min(chunk + 3, names.count)
-                lines.append("    " + names[chunk..<end].joined(separator: ", "))
-            }
+        if let narrative = pulse.narrative, !narrative.isEmpty {
+            lines.append("  Narrative:")
+            lines.append("  \(narrative)")
             lines.append("")
         }
-
-        if let pulse {
-            lines.append("  ─────────────────────────────────────────────────────")
-            lines.append("")
-
-            if let tiers = pulse.projectTiers, !tiers.isEmpty {
-                var tierCounts: [ProjectTier: Int] = [:]
-                for tier in tiers.values { tierCounts[tier, default: 0] += 1 }
-                let ordered: [ProjectTier] = [.active, .baseline, .firstContact, .atRisk, .dormant]
-                let parts = ordered.compactMap { tier -> String? in
-                    guard let count = tierCounts[tier], count > 0 else { return nil }
-                    return "\(count) \(tier.rawValue)"
-                }
-                lines.append("  Tiers: \(parts.joined(separator: "  "))")
-            }
-
-            if let ws = pulse.statistics.weightedScores {
-                let vals = ws.values.sorted()
-                let count = Double(vals.count)
-                if count > 0 {
-                let mean = vals.reduce(0, +) / count
-                let meanStr = mean.formatted(.number.precision(.fractionLength(3)))
-                let minStr = (vals.first ?? 0).formatted(.number.precision(.fractionLength(3)))
-                let maxStr = (vals.last ?? 0).formatted(.number.precision(.fractionLength(3)))
-                lines.append("  Weighted Score: mean \(meanStr)  range \(minStr)–\(maxStr)")
-                }
-            }
-
-            if let trajs = pulse.projectTrajectories, !trajs.isEmpty {
-                var dirCounts: [String: Int] = [:]
-                for t in trajs { dirCounts[t.direction.rawValue, default: 0] += 1 }
-                let ordered = ["improving", "stable", "declining", "insufficient"]
-                let parts = ordered.compactMap { dir -> String? in
-                    guard let count = dirCounts[dir], count > 0 else { return nil }
-                    return "\(count) \(dir)"
-                }
-                lines.append("  Trajectories: \(parts.joined(separator: "  "))")
-            }
-
-            if let gs = pulse.groupSnapshots, !gs.isEmpty {
-                lines.append("  Groups:")
-                for group in gs.keys.sorted() {
-                    guard let snaps = gs[group], let latest = snaps.sorted(by: { $0.date < $1.date }).last else { continue }
-                    let pct = Int((latest.passRate * 100).rounded())
-                    lines.append("    \(group): \(pct)% (\(latest.gateRuns) runs)")
-                }
-            }
-
-            lines.append("")
-
-            if !pulse.violationClusters.isEmpty {
-                lines.append("  Violation Clusters:")
-                for cluster in pulse.violationClusters.prefix(5) {
-                    let recurring = cluster.isRecurring ? " [RECURRING]" : ""
-                    lines.append("    ✗ \(cluster.ruleId)  \(cluster.occurrenceCount)x across \(cluster.affectedProjectCount) project(s)\(recurring)")
-                }
-                lines.append("")
-            }
-
-            if !pulse.statistics.anomalies.isEmpty {
-                lines.append("  Anomalies:")
-                for anomaly in pulse.statistics.anomalies {
-                    let direction = anomaly.direction == .negative ? "↓" : "↑"
-                    let zStr = abs(anomaly.zScore).formatted(.number.precision(.fractionLength(2)))
-                    lines.append("    ⚠ \(anomaly.metric): z=\(zStr) (\(anomaly.severity.rawValue), \(direction))")
-                }
-                lines.append("")
-            }
-
-            if let narrative = pulse.narrative, !narrative.isEmpty {
-                lines.append("  Narrative:")
-                lines.append("  \(narrative)")
-                lines.append("")
-            }
-        }
-
-        return lines.joined(separator: "\n")
+        return lines
     }
 
     // MARK: - Project Detail View

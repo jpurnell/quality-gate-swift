@@ -40,22 +40,7 @@ public enum TutorialDiscovery {
                 continue
             }
             let startLine = line
-            // Read to the closing parenthesis, ignoring any inside a quoted string; a newline inside counts.
-            var cursor = index + marker.count
-            var inQuote = false
-            var body = ""
-            var closed = false
-            while cursor < characters.count {
-                let character = characters[cursor]
-                if character == "\n" { line += 1 }
-                if character == "\"" { inQuote.toggle() }
-                if character == ")", !inQuote {
-                    closed = true
-                    break
-                }
-                body.append(character)
-                cursor += 1
-            }
+            let (body, closed, cursor) = directiveBody(characters, from: index + marker.count, line: &line)
             let arguments = Self.arguments(in: body)
             if closed, let file = arguments["file"], !file.isEmpty {
                 codes.append(TutorialCode(
@@ -66,6 +51,26 @@ public enum TutorialDiscovery {
             index = closed ? cursor + 1 : characters.count
         }
         return (codes, unparseable)
+    }
+
+    /// Reads to the closing parenthesis, ignoring any inside a quoted string; a newline inside
+    /// counts toward `line`. Returns the text read, whether the parenthesis was found, and
+    /// where reading stopped.
+    private static func directiveBody(
+        _ characters: [Character], from start: Int, line: inout Int
+    ) -> (body: String, closed: Bool, cursor: Int) {
+        var cursor = start
+        var inQuote = false
+        var body = ""
+        while cursor < characters.count {
+            let character = characters[cursor]
+            if character == "\n" { line += 1 }
+            if character == "\"" { inQuote.toggle() }
+            if character == ")", !inQuote { return (body, true, cursor) }
+            body.append(character)
+            cursor += 1
+        }
+        return (body, false, cursor)
     }
 
     private static func matches(_ marker: [Character], in characters: [Character], at index: Int) -> Bool {

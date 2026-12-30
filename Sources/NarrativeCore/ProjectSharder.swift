@@ -42,52 +42,61 @@ public struct ProjectSharder: Sendable {
 
     /// Builds the shard for a single project.
     public func shard(for facts: ProjectFacts) -> ProjectShard {
-        var lines: [String] = ["# Project: \(facts.projectID)"]
+        var lines: [String] = ["# Project: \(facts.projectID)", statusLine(facts)]
+        if let scoreLine = scoreLine(facts) { lines.append(scoreLine) }
+        if let t = facts.trajectory { lines.append(trajectoryLine(t)) }
+        lines.append(contentsOf: anomalyLines(facts.anomalies))
+        lines.append(contentsOf: workLines(facts.work))
+        return ProjectShard(projectID: facts.projectID, text: lines.joined(separator: "\n"))
+    }
 
+    // MARK: - Shard lines
+
+    private func statusLine(_ facts: ProjectFacts) -> String {
         if facts.passing {
-            lines.append("Status: PASSING; overrides=\(facts.overrideCount)")
-        } else {
-            let checkers = facts.failedCheckers.isEmpty ? "unspecified" : facts.failedCheckers.joined(separator: ", ")
-            lines.append("Status: FAILING: \(checkers); overrides=\(facts.overrideCount)")
+            return "Status: PASSING; overrides=\(facts.overrideCount)"
         }
+        let checkers = facts.failedCheckers.isEmpty ? "unspecified" : facts.failedCheckers.joined(separator: ", ")
+        return "Status: FAILING: \(checkers); overrides=\(facts.overrideCount)"
+    }
 
+    private func scoreLine(_ facts: ProjectFacts) -> String? {
         if let score = facts.weightedScore {
             let tier = facts.tier ?? "-"
-            lines.append("Weighted score: \(fmt(score, 3)) (tier \(tier))")
-        } else if let tier = facts.tier {
-            lines.append("Tier: \(tier)")
+            return "Weighted score: \(fmt(score, 3)) (tier \(tier))"
         }
+        return facts.tier.map { "Tier: \($0)" }
+    }
 
-        if let t = facts.trajectory {
-            var line = "Trajectory: \(t.direction) slope=\(fmt(t.slope, 4)) r2=\(fmt(t.rSquared, 2)) n=\(t.sampleSize)"
-            if t.inflectionDetected, let recent = t.recentSlope {
-                line += " [inflection recentSlope=\(fmt(recent, 4))]"
-            }
-            lines.append(line)
+    private func trajectoryLine(_ t: TrajectoryFacts) -> String {
+        var line = "Trajectory: \(t.direction) slope=\(fmt(t.slope, 4)) r2=\(fmt(t.rSquared, 2)) n=\(t.sampleSize)"
+        if t.inflectionDetected, let recent = t.recentSlope {
+            line += " [inflection recentSlope=\(fmt(recent, 4))]"
         }
+        return line
+    }
 
-        let anomalies = topAnomalies(facts.anomalies)
-        if !anomalies.isEmpty {
-            lines.append("Anomalies (\(anomalies.count)):")
-            for a in anomalies {
-                lines.append("  - \(a.metric) \(a.direction) obs=\(fmt(a.observedValue, 3)) exp=\(fmt(a.expectedValue, 3)) z=\(fmt(a.zScore, 2)) [\(a.gatedSeverity)/\(a.actionability)]")
-            }
+    private func anomalyLines(_ all: [AnomalyFacts]) -> [String] {
+        let anomalies = topAnomalies(all)
+        guard !anomalies.isEmpty else { return [] }
+        return ["Anomalies (\(anomalies.count)):"] + anomalies.map { a in
+            "  - \(a.metric) \(a.direction) obs=\(fmt(a.observedValue, 3)) exp=\(fmt(a.expectedValue, 3)) z=\(fmt(a.zScore, 2)) [\(a.gatedSeverity)/\(a.actionability)]"
         }
+    }
 
-        let work = topWork(facts.work)
-        if !work.isEmpty {
-            lines.append("Recent work (top \(work.count) by recency):")
-            let dayFormatter = Self.makeDayFormatter()
-            for w in work {
-                let day = dayFormatter.string(from: w.date)
-                let sha = w.commitSHA.map { "@\($0)" } ?? "(no-sha)"
-                let subjects = w.commitSubjects.joined(separator: "; ")
-                let trimmed = subjects.count > maxSubjectChars ? String(subjects.prefix(maxSubjectChars)) : subjects
-                lines.append("  - \(day) \(sha): \(trimmed)")
-            }
+    private func workLines(_ all: [WorkFacts]) -> [String] {
+        let work = topWork(all)
+        guard !work.isEmpty else { return [] }
+        var lines = ["Recent work (top \(work.count) by recency):"]
+        let dayFormatter = Self.makeDayFormatter()
+        for w in work {
+            let day = dayFormatter.string(from: w.date)
+            let sha = w.commitSHA.map { "@\($0)" } ?? "(no-sha)"
+            let subjects = w.commitSubjects.joined(separator: "; ")
+            let trimmed = subjects.count > maxSubjectChars ? String(subjects.prefix(maxSubjectChars)) : subjects
+            lines.append("  - \(day) \(sha): \(trimmed)")
         }
-
-        return ProjectShard(projectID: facts.projectID, text: lines.joined(separator: "\n"))
+        return lines
     }
 
     // MARK: - Selection (deterministic)

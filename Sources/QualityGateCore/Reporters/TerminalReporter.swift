@@ -99,6 +99,18 @@ public struct TerminalReporter: Reporter, Sendable {
 
         // Summary
         output.write("==========================================\n")
+        writeVerdict(tally, to: &output)
+
+        if tally.errors > 0 || tally.warnings > 0 {
+            output.write("   \(tally.errors) error(s), \(tally.warnings) warning(s)\n")
+        }
+        writeDenominator(ran: results.count, to: &output)
+        writeSuppressions(SuppressionLedger(results: results, exclusions: exclusions), to: &output)
+        output.write("==========================================\n\n")
+    }
+
+    /// Writes the verdict line.
+    private func writeVerdict(_ tally: RunTally, to output: inout some TextOutputStream) {
         let stoppedAt = truncation.map { "run stopped at [\($0.stoppedAt)]" }
         switch tally.verdict(strict: strict, truncated: truncation != nil) {
         case .passed:
@@ -123,17 +135,17 @@ public struct TerminalReporter: Reporter, Sendable {
                 "⚠️  Quality Gate: INCOMPLETE (\(stoppedAt ?? "run stopped early")"
                 + ", \(unreached) checker(s) never ran)\n")
         }
+    }
 
-        if tally.errors > 0 || tally.warnings > 0 {
-            output.write("   \(tally.errors) error(s), \(tally.warnings) warning(s)\n")
-        }
+    /// Writes how many checkers ran, out of how many, and how many were not selected or
+    /// never reached.
+    private func writeDenominator(ran: Int, to output: inout some TextOutputStream) {
         // Every run states its denominator, and states it in three parts when they
         // differ: ran, deliberately not selected, and never reached. The last two must
         // not be collapsed — a checker that was not selected was a choice; a checker
         // that was not reached contributed no evidence, and zero findings from it
         // means nothing.
         if let rosterSize, rosterSize > 0 {
-            let ran = results.count
             let unreachedCount = truncation?.unreached.count ?? 0
             var line = "   \(ran) of \(rosterSize) checkers"
             let notSelected = rosterSize - ran - unreachedCount
@@ -146,8 +158,6 @@ public struct TerminalReporter: Reporter, Sendable {
                 output.write("   → re-run with --continue-on-failure for the full picture\n")
             }
         }
-        writeSuppressions(SuppressionLedger(results: results, exclusions: exclusions), to: &output)
-        output.write("==========================================\n\n")
     }
 
     /// Writes what the run was told not to raise.
@@ -159,43 +169,50 @@ public struct TerminalReporter: Reporter, Sendable {
     private func writeSuppressions(_ ledger: SuppressionLedger, to output: inout some TextOutputStream) {
         let overall = ledger.overall
         if !overall.isEmpty {
-            var parts = [
-                "\(overall.acknowledged) acknowledged (reason validated)",
-                "\(overall.suppressed) suppressed (not validated)",
-            ]
-            if overall.baselined > 0 { parts.append("\(overall.baselined) baselined") }
-            output.write("   Silenced findings: " + parts.joined(separator: " · ") + "\n")
-            if !overall.suppressedByForm.isEmpty {
-                output.write("     suppressed by form: \(Self.byForm(overall.suppressedByForm))\n")
-            }
-            if !overall.acknowledgedByForm.isEmpty {
-                output.write("     acknowledged by form: \(Self.byForm(overall.acknowledgedByForm))\n")
-            }
-            let perChecker = ledger.checkers.filter { !$0.totals.isEmpty }.map { entry -> String in
-                var counts: [String] = []
-                if entry.totals.acknowledged > 0 { counts.append("\(entry.totals.acknowledged) acknowledged") }
-                if entry.totals.suppressed > 0 { counts.append("\(entry.totals.suppressed) suppressed") }
-                if entry.totals.baselined > 0 { counts.append("\(entry.totals.baselined) baselined") }
-                return "\(entry.checkerId) " + counts.joined(separator: ", ")
-            }
-            output.write("     by checker: " + perChecker.joined(separator: " · ") + "\n")
-            if overall.suppressed > 0 {
-                switch suppressionPolicy {
-                case .note:
-                    output.write(
-                        "     ℹ️  note: \(overall.suppressed) suppressed finding(s) do not gate (suppressions: note). "
-                        + "Set `suppressions: warn` in .quality-gate.yml to gate on them; --format json lists each one.\n")
-                case .warn, .error:
-                    output.write(
-                        "     ℹ️  note: \(overall.suppressed) suppressed finding(s) are reported as "
-                        + "\(SuppressionRatchet.ruleID) (suppressions: \(suppressionPolicy.rawValue)).\n")
-                }
-            }
+            writeSilencedFindings(ledger, to: &output)
         }
         if !ledger.exclusions.isEmpty {
             output.write("   Exclusions in force (what they hid is not measured):\n")
             for exclusion in ledger.exclusions {
                 output.write("     \(exclusion.form) — \(exclusion.detail)\n")
+            }
+        }
+    }
+
+    /// Writes the silenced-findings block: the totals, by form, by checker, and how the
+    /// configured policy treats what was suppressed.
+    private func writeSilencedFindings(_ ledger: SuppressionLedger, to output: inout some TextOutputStream) {
+        let overall = ledger.overall
+        var parts = [
+            "\(overall.acknowledged) acknowledged (reason validated)",
+            "\(overall.suppressed) suppressed (not validated)",
+        ]
+        if overall.baselined > 0 { parts.append("\(overall.baselined) baselined") }
+        output.write("   Silenced findings: " + parts.joined(separator: " · ") + "\n")
+        if !overall.suppressedByForm.isEmpty {
+            output.write("     suppressed by form: \(Self.byForm(overall.suppressedByForm))\n")
+        }
+        if !overall.acknowledgedByForm.isEmpty {
+            output.write("     acknowledged by form: \(Self.byForm(overall.acknowledgedByForm))\n")
+        }
+        let perChecker = ledger.checkers.filter { !$0.totals.isEmpty }.map { entry -> String in
+            var counts: [String] = []
+            if entry.totals.acknowledged > 0 { counts.append("\(entry.totals.acknowledged) acknowledged") }
+            if entry.totals.suppressed > 0 { counts.append("\(entry.totals.suppressed) suppressed") }
+            if entry.totals.baselined > 0 { counts.append("\(entry.totals.baselined) baselined") }
+            return "\(entry.checkerId) " + counts.joined(separator: ", ")
+        }
+        output.write("     by checker: " + perChecker.joined(separator: " · ") + "\n")
+        if overall.suppressed > 0 {
+            switch suppressionPolicy {
+            case .note:
+                output.write(
+                    "     ℹ️  note: \(overall.suppressed) suppressed finding(s) do not gate (suppressions: note). "
+                    + "Set `suppressions: warn` in .quality-gate.yml to gate on them; --format json lists each one.\n")
+            case .warn, .error:
+                output.write(
+                    "     ℹ️  note: \(overall.suppressed) suppressed finding(s) are reported as "
+                    + "\(SuppressionRatchet.ruleID) (suppressions: \(suppressionPolicy.rawValue)).\n")
             }
         }
     }

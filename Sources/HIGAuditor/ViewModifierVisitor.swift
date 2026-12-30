@@ -150,39 +150,32 @@ final class ViewModifierVisitor: SyntaxVisitor {
 
         if !toolbarButtonLocations.isEmpty {
             if !activePlatforms.isDisjoint(with: HIGRules.toolbarTooltips.platforms) && !toolbarHasHelp {
-                for loc in toolbarButtonLocations {
-                    if checkExemption(near: loc.line, ruleId: HIGRules.toolbarTooltips.id) == nil {
-                        diagnostics.append(Diagnostic(
-                            severity: .note,
-                            message: HIGRules.toolbarTooltips.message,
-                            filePath: fileName,
-                            lineNumber: loc.line,
-                            columnNumber: loc.column,
-                            ruleId: HIGRules.toolbarTooltips.id,
-                            suggestedFix: HIGRules.toolbarTooltips.suggestedFix
-                        ))
-                    }
-                }
+                reportEachToolbarButton(HIGRules.toolbarTooltips)
             }
 
             if !activePlatforms.isDisjoint(with: HIGRules.keyboardShortcuts.platforms) && !toolbarHasShortcut {
-                for loc in toolbarButtonLocations {
-                    if checkExemption(near: loc.line, ruleId: HIGRules.keyboardShortcuts.id) == nil {
-                        diagnostics.append(Diagnostic(
-                            severity: .note,
-                            message: HIGRules.keyboardShortcuts.message,
-                            filePath: fileName,
-                            lineNumber: loc.line,
-                            columnNumber: loc.column,
-                            ruleId: HIGRules.keyboardShortcuts.id,
-                            suggestedFix: HIGRules.keyboardShortcuts.suggestedFix
-                        ))
-                    }
-                }
+                reportEachToolbarButton(HIGRules.keyboardShortcuts)
             }
         }
 
         insideToolbarItem = false
+    }
+
+    /// A `rule` finding at each button in the toolbar item, unless exempted there.
+    private func reportEachToolbarButton(_ rule: HIGRuleDefinition) {
+        for loc in toolbarButtonLocations {
+            if checkExemption(near: loc.line, ruleId: rule.id) == nil {
+                diagnostics.append(Diagnostic(
+                    severity: .note,
+                    message: rule.message,
+                    filePath: fileName,
+                    lineNumber: loc.line,
+                    columnNumber: loc.column,
+                    ruleId: rule.id,
+                    suggestedFix: rule.suggestedFix
+                ))
+            }
+        }
     }
 
     // MARK: - List / ForEach Context Menu Detection

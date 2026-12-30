@@ -41,45 +41,12 @@ enum TelemetryEmission {
         digests: FileDigestCache? = nil,
         verbose: Bool
     ) async {
-        // The write boundary resolves for itself rather than trusting the caller to have
-        // refused: this is the function that created `${ORG_JUDGEMENT_CORPUS:-}/telemetry/…`
-        // inside two repositories, by handing the configured string to `CorpusPath` as read.
-        let location = configuration.corpusLocation()
-        let corpusPath: String
-        switch location {
-        case .unconfigured:
-            return
-        case .rejected(let problem):
-            logger.error("telemetry not written: \(problem.message, privacy: .public)")
-            FileHandle.standardError.write(
-                Data("\n[ijs] Telemetry NOT written: \(problem.message)\n".utf8))
-            return
-        case .usable(let path):
-            // Every writer below creates the directories it needs, the root included. That is
-            // right for a local corpus inside the project and wrong anywhere else, where a root
-            // that is not there is a path that resolved to the wrong place. See
-            // `CorpusLocation.writableRoot(projectRoot:)`.
-            guard location.writableRoot(projectRoot: configuration.resolvedProjectRoot) != nil else {
-                logger.notice("telemetry not written: no corpus at \(path, privacy: .public)")
-                FileHandle.standardError.write(
-                    Data("\n[ijs] \(CorpusLocation.missingRootNote(path: path))\n".utf8))
-                return
-            }
-            corpusPath = path
-        }
+        guard let corpusPath = writableCorpusPath(configuration) else { return }
 
         let ijsConfig = configuration.consistency
         let projectID = EffectiveProjectID.resolve(consistency: ijsConfig)
         let riskTier = RiskTier(rawValue: ijsConfig.defaultRiskTier) ?? .operational
-        let consistencyResult = results.first { $0.checkerId == "consistency" }
-        let consistencyScore = consistencyResult?.diagnostics
-            .first { $0.ruleId == "consistency-score" }
-            .flatMap { diag -> Double? in
-                let parts = diag.message.split(separator: " ")
-                guard let idx = parts.firstIndex(of: "score:"),
-                      idx + 1 < parts.count else { return nil }
-                return Double(parts[idx + 1])
-            }
+        let consistencyScore = consistencyScore(in: results)
 
         let isCI = ProcessInfo.processInfo.environment["CI"] != nil
         let author = configuration.ijs.resolvedOwner()
@@ -110,25 +77,8 @@ enum TelemetryEmission {
             upstream: DirectCorpusTransport(),
             spoolDirectory: OverlayStore.standard().root
                 .appendingPathComponent("spool", isDirectory: true))
-        do {
-            let drained = try await writer.drainSpool()
-            if drained > 0 {
-                print("[ijs] Drained \(drained) spooled write(s) from a previous outage.")
-            }
-        } catch {
-            logger.warning("Spool drain failed: \(error.localizedDescription, privacy: .public)")
-        }
-        // No baseline SHA means provenance captures recent commits rather than the ones
-        // since the last record — a wider, less precise answer that looks the same.
-        let lastRecordedSHA: String?
-        do {
-            lastRecordedSHA = try await writer.readWorkLog(from: corpus)
-                .last(where: { $0.commitSHA != nil })?.commitSHA
-        } catch {
-            Self.logger.warning(
-                "telemetry could not read the corpus work log; provenance will have no baseline commit: \(error.localizedDescription, privacy: .public)")
-            lastRecordedSHA = nil
-        }
+        await drainSpool(writer)
+        let lastRecordedSHA = await lastRecordedSHA(in: corpus, writer: writer)
         let provenance = GitProvenance.capture(
             repoPath: gatedProjectDir,
             sinceSHA: lastRecordedSHA
@@ -218,27 +168,104 @@ enum TelemetryEmission {
                 }
             }
 
-            // Second-writer tripwire (Phase 2 §4b): a standing warning on
-            // every run once a second distinct person appears in the window.
-            // Warning-only by design — the transition is surfaced, never
-            // blocked. Failure to census must never fail the gate.
-            do {
-                let windowStart = runTimestamp.addingTimeInterval(
-                    -Double(WriterCensus.defaultWindowDays) * 86_400)
-                let recent = try await writer.readMetadata(
-                    from: corpus, startDate: windowStart, endDate: runTimestamp)
-                let census = WriterCensus.census(of: recent, now: runTimestamp)
-                if let warning = census.standingWarning {
-                    print("\n\(warning)")
-                }
-            } catch {
-                logger.warning("Second-writer census failed: \(error.localizedDescription, privacy: .public)")
-            }
+            await warnAboutSecondWriter(in: corpus, writer: writer, now: runTimestamp)
         } catch {
             logger.warning("Telemetry write failed: \(error.localizedDescription, privacy: .public)")
             if verbose {
                 print("\n[ijs] Telemetry write failed: \(error.localizedDescription)")
             }
+        }
+    }
+
+    /// The corpus path telemetry may write to, or `nil` (reported) when there is none: unconfigured,
+    /// rejected, or outside the project with no root on disk.
+    ///
+    /// The write boundary resolves for itself rather than trusting the caller to have
+    /// refused: this is the function that created `${ORG_JUDGEMENT_CORPUS:-}/telemetry/…`
+    /// inside two repositories, by handing the configured string to `CorpusPath` as read.
+    private static func writableCorpusPath(_ configuration: Configuration) -> String? {
+        let location = configuration.corpusLocation()
+        switch location {
+        case .unconfigured:
+            return nil
+        case .rejected(let problem):
+            logger.error("telemetry not written: \(problem.message, privacy: .public)")
+            FileHandle.standardError.write(
+                Data("\n[ijs] Telemetry NOT written: \(problem.message)\n".utf8))
+            return nil
+        case .usable(let path):
+            // Every writer below creates the directories it needs, the root included. That is
+            // right for a local corpus inside the project and wrong anywhere else, where a root
+            // that is not there is a path that resolved to the wrong place. See
+            // `CorpusLocation.writableRoot(projectRoot:)`.
+            guard location.writableRoot(projectRoot: configuration.resolvedProjectRoot) != nil else {
+                logger.notice("telemetry not written: no corpus at \(path, privacy: .public)")
+                FileHandle.standardError.write(
+                    Data("\n[ijs] \(CorpusLocation.missingRootNote(path: path))\n".utf8))
+                return nil
+            }
+            return path
+        }
+    }
+
+    /// The score the `consistency` result reported, if it ran and reported one.
+    private static func consistencyScore(in results: [CheckResult]) -> Double? {
+        let consistencyResult = results.first { $0.checkerId == "consistency" }
+        return consistencyResult?.diagnostics
+            .first { $0.ruleId == "consistency-score" }
+            .flatMap { diag -> Double? in
+                let parts = diag.message.split(separator: " ")
+                guard let idx = parts.firstIndex(of: "score:"),
+                      idx + 1 < parts.count else { return nil }
+                return Double(parts[idx + 1])
+            }
+    }
+
+    /// Replays whatever a prior outage left in the spool. A failure is logged, never thrown.
+    private static func drainSpool(_ writer: SpoolingCorpusTransport) async {
+        do {
+            let drained = try await writer.drainSpool()
+            if drained > 0 {
+                print("[ijs] Drained \(drained) spooled write(s) from a previous outage.")
+            }
+        } catch {
+            logger.warning("Spool drain failed: \(error.localizedDescription, privacy: .public)")
+        }
+    }
+
+    /// The newest commit the corpus work log recorded.
+    ///
+    /// No baseline SHA means provenance captures recent commits rather than the ones
+    /// since the last record — a wider, less precise answer that looks the same.
+    private static func lastRecordedSHA(in corpus: CorpusPath, writer: SpoolingCorpusTransport) async -> String? {
+        do {
+            return try await writer.readWorkLog(from: corpus)
+                .last(where: { $0.commitSHA != nil })?.commitSHA
+        } catch {
+            Self.logger.warning(
+                "telemetry could not read the corpus work log; provenance will have no baseline commit: \(error.localizedDescription, privacy: .public)")
+            return nil
+        }
+    }
+
+    /// Second-writer tripwire (Phase 2 §4b): a standing warning on
+    /// every run once a second distinct person appears in the window.
+    /// Warning-only by design — the transition is surfaced, never
+    /// blocked. Failure to census must never fail the gate.
+    private static func warnAboutSecondWriter(
+        in corpus: CorpusPath, writer: SpoolingCorpusTransport, now runTimestamp: Date
+    ) async {
+        do {
+            let windowStart = runTimestamp.addingTimeInterval(
+                -Double(WriterCensus.defaultWindowDays) * 86_400)
+            let recent = try await writer.readMetadata(
+                from: corpus, startDate: windowStart, endDate: runTimestamp)
+            let census = WriterCensus.census(of: recent, now: runTimestamp)
+            if let warning = census.standingWarning {
+                print("\n\(warning)")
+            }
+        } catch {
+            logger.warning("Second-writer census failed: \(error.localizedDescription, privacy: .public)")
         }
     }
 

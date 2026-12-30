@@ -119,6 +119,21 @@ public struct LandedWork: Sendable {
                 kind: .worktree, path: worktree.path, branch: worktree.branch, decision: decision))
         }
 
+        items += landedBranchItems(held: held, base: base, merged: merged, main: main)
+
+        if includeBuild, exists(main + "/.build") {
+            items.append(CleanupItem(
+                kind: .buildOutput, path: main + "/.build", decision: judgeBuild(main, snapshot: snapshot)))
+        }
+        return items
+    }
+
+    /// The local branches, not held by a worktree, whose work has landed on `base` — and,
+    /// when remote cleanup is included, their `origin` counterparts.
+    private func landedBranchItems(
+        held: Set<String>, base: String, merged: Set<String>, main: String
+    ) -> [CleanupItem] {
+        var items: [CleanupItem] = []
         let branches = (git(["for-each-ref", "--format=%(refname:short)", "refs/heads"], in: main) ?? "")
             .split(whereSeparator: \.isNewline).map(String.init)
         let doomed = branches.filter { !held.contains($0) && hasLanded($0, base: base, merged: merged, in: main) }
@@ -129,11 +144,6 @@ public struct LandedWork: Sendable {
             }
         }
         items += doomed.map { CleanupItem(kind: .branch, path: main, branch: $0, decision: .remove(.landed)) }
-
-        if includeBuild, exists(main + "/.build") {
-            items.append(CleanupItem(
-                kind: .buildOutput, path: main + "/.build", decision: judgeBuild(main, snapshot: snapshot)))
-        }
         return items
     }
 

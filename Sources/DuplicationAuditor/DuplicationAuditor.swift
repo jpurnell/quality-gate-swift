@@ -124,14 +124,7 @@ public struct DuplicationAuditor: QualityChecker, Sendable {
                       >= config.minDistinctTokens
             else { continue }
 
-            // Render each member as `relativePath:startLine-endLine`, in order.
-            var sites: [String] = []
-            for block in cloneClass.blocks {
-                guard block.file < files.count,
-                      let span = files[block.file].lineSpan(start: block.start, count: block.tokenCount)
-                else { continue }
-                sites.append("\(files[block.file].relativePath):\(span.startLine)-\(span.endLine)")
-            }
+            let sites = renderedSites(of: cloneClass, in: files)
             guard sites.count >= 2 else { continue }
 
             let message = "\(cloneClass.tokenCount)-token clone across \(sites.count) sites: "
@@ -161,6 +154,21 @@ public struct DuplicationAuditor: QualityChecker, Sendable {
             diagnostics: diagnostics,
             duration: ContinuousClock.now - start
         )
+    }
+
+    /// Each member block rendered as `relativePath:startLine-endLine`, in order; a block
+    /// whose span cannot be resolved is left out.
+    private func renderedSites(
+        of cloneClass: CloneDetector.CloneClass, in files: [FileTokenStream]
+    ) -> [String] {
+        var sites: [String] = []
+        for block in cloneClass.blocks {
+            guard block.file < files.count,
+                  let span = files[block.file].lineSpan(start: block.start, count: block.tokenCount)
+            else { continue }
+            sites.append("\(files[block.file].relativePath):\(span.startLine)-\(span.endLine)")
+        }
+        return sites
     }
 
     /// Winnowed per-window clone fingerprints for every scanned file.

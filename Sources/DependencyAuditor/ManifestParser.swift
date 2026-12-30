@@ -92,14 +92,7 @@ private final class ManifestVisitor: SyntaxVisitor {
         let name = memberAccess.declName.baseName.text
 
         if name == "package" {
-            let declaredName = stringArgument(labeled: "name", in: node)
-            if let url = stringArgument(labeled: "url", in: node) {
-                info.packageURLs.append(url)
-                info.dependencies.append(ManifestParser.Dependency(url: url, name: declaredName))
-            }
-            if let declaredName {
-                info.declaredNames.append(declaredName)
-            }
+            readPackageDependency(node)
         }
 
         if name == "product", let package = stringArgument(labeled: "package", in: node) {
@@ -119,26 +112,36 @@ private final class ManifestVisitor: SyntaxVisitor {
         // comment; this parser did not, and no example test covered a manifest whose target had
         // a `.target(name:)` dependency.
         if Self.targetFactories.contains(name), Self.declaresTarget(node) {
-            if let targetName = stringArgument(labeled: "name", in: node) {
-                info.targetNames.append(targetName)
-            }
-            if let excludeArg = node.arguments.first(where: { $0.label?.text == "exclude" }),
-               let arrayExpr = excludeArg.expression.as(ArrayExprSyntax.self) {
-                for element in arrayExpr.elements {
-                    if let path = stringLiteralValue(element.expression) {
-                        info.excludePaths.append(path)
-                    }
-                }
-            }
+            readTargetDeclaration(node)
         }
 
-        if Self.productFactories.contains(name) {
-            if let productName = stringArgument(labeled: "name", in: node) {
-                info.productNames.append(productName)
-            }
+        if Self.productFactories.contains(name), let productName = stringArgument(labeled: "name", in: node) {
+            info.productNames.append(productName)
         }
 
         return .visitChildren
+    }
+
+    /// Reads `.package(name:url:…)`: its URL, and its declared name.
+    private func readPackageDependency(_ node: FunctionCallExprSyntax) {
+        let declaredName = stringArgument(labeled: "name", in: node)
+        if let url = stringArgument(labeled: "url", in: node) {
+            info.packageURLs.append(url)
+            info.dependencies.append(ManifestParser.Dependency(url: url, name: declaredName))
+        }
+        if let declaredName {
+            info.declaredNames.append(declaredName)
+        }
+    }
+
+    /// Reads a target declaration's name and its `exclude:` paths.
+    private func readTargetDeclaration(_ node: FunctionCallExprSyntax) {
+        if let targetName = stringArgument(labeled: "name", in: node) {
+            info.targetNames.append(targetName)
+        }
+        guard let excludeArg = node.arguments.first(where: { $0.label?.text == "exclude" }),
+              let arrayExpr = excludeArg.expression.as(ArrayExprSyntax.self) else { return }
+        info.excludePaths += arrayExpr.elements.compactMap { stringLiteralValue($0.expression) }
     }
 
     /// Reads `Package(traits:)`: string-literal traits, `.trait(name:enabledTraits:)`, and
@@ -153,17 +156,22 @@ private final class ManifestVisitor: SyntaxVisitor {
             }
             guard let call = element.expression.as(FunctionCallExprSyntax.self),
                   let member = call.calledExpression.as(MemberAccessExprSyntax.self) else { continue }
-            let enabled = stringArray(labeled: "enabledTraits", in: call) ?? []
-            switch member.declName.baseName.text {
-            case "trait":
-                if let name = stringArgument(labeled: "name", in: call) {
-                    info.traits[name, default: []] += enabled
-                }
-            case "default":
-                info.defaultTraits += enabled
-            default:
-                continue
+            readTraitCall(call, kind: member.declName.baseName.text)
+        }
+    }
+
+    /// Reads one `.trait(name:enabledTraits:)` or `.default(enabledTraits:)` element.
+    private func readTraitCall(_ call: FunctionCallExprSyntax, kind: String) {
+        let enabled = stringArray(labeled: "enabledTraits", in: call) ?? []
+        switch kind {
+        case "trait":
+            if let name = stringArgument(labeled: "name", in: call) {
+                info.traits[name, default: []] += enabled
             }
+        case "default":
+            info.defaultTraits += enabled
+        default:
+            return
         }
     }
 

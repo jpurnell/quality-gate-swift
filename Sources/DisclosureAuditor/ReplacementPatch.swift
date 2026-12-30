@@ -84,8 +84,7 @@ public struct ReplacementPatch: Equatable, Sendable {
     }
 
     private func render(_ range: ClosedRange<Int>, old: [[UInt8]], new: [[UInt8]], changed: Set<Int>, endsWithNewline: Bool) -> String {
-        let marker = "\\ No newline at end of file\n"
-        func text(_ line: [UInt8]) -> String { String(decoding: line, as: UTF8.self) }
+        let lastLine = old.count - 1
         var body = ""
         var count = 0
         var index = range.lowerBound
@@ -93,23 +92,28 @@ public struct ReplacementPatch: Equatable, Sendable {
             if changed.contains(index) {
                 var end = index
                 while end + 1 <= range.upperBound, changed.contains(end + 1) { end += 1 }
-                for line in index...end {
-                    body += "-" + text(old[line]) + "\n"
-                    if line == old.count - 1, !endsWithNewline { body += marker }
-                }
-                for line in index...end {
-                    body += "+" + text(new[line]) + "\n"
-                    if line == old.count - 1, !endsWithNewline { body += marker }
-                }
+                body += Self.lines("-", from: old, index...end, lastLine: lastLine, endsWithNewline: endsWithNewline)
+                body += Self.lines("+", from: new, index...end, lastLine: lastLine, endsWithNewline: endsWithNewline)
                 count += end - index + 1
                 index = end + 1
             } else {
-                body += " " + text(old[index]) + "\n"
-                if index == old.count - 1, !endsWithNewline { body += marker }
+                body += Self.lines(" ", from: old, index...index, lastLine: lastLine, endsWithNewline: endsWithNewline)
                 count += 1
                 index += 1
             }
         }
         return "@@ -\(range.lowerBound + 1),\(count) +\(range.lowerBound + 1),\(count) @@\n" + body
+    }
+
+    /// `lines` of `source`, each under `prefix`, with git's marker after the file's last line when it has no newline.
+    private static func lines(
+        _ prefix: String, from source: [[UInt8]], _ lines: ClosedRange<Int>, lastLine: Int, endsWithNewline: Bool
+    ) -> String {
+        var out = ""
+        for line in lines {
+            out += prefix + String(decoding: source[line], as: UTF8.self) + "\n"
+            if line == lastLine, !endsWithNewline { out += "\\ No newline at end of file\n" }
+        }
+        return out
     }
 }

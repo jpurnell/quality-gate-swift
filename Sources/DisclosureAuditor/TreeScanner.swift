@@ -49,23 +49,27 @@ public enum TreeScanner {
                 continue
             }
             result.filesScanned += 1
-            let text = String(decoding: data, as: UTF8.self)
-            var lineNumber = 0
-            var previous: String?
-            for line in text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline) {
-                lineNumber += 1
-                let classified = matcher.classify(String(line), path: path, previous: previous)
-                previous = String(line)
-                if let reason = classified.justified {
-                    result.justified.append(JustifiedAddress(path: path, line: lineNumber, reason: reason))
-                }
-                for hit in classified.hits {
-                    result.findings.append(DisclosureFinding(
-                        hit.disclosureClass, path: path, line: lineNumber, termOrdinal: hit.termOrdinal,
-                        derivedSource: hit.derivedSource))
-                }
-            }
+            scanLines(of: String(decoding: data, as: UTF8.self), path: path, matcher: matcher, into: &result)
         }
         return result
+    }
+
+    /// Classifies every line of one file's text into `result`.
+    private static func scanLines(of text: String, path: String, matcher: LineMatcher, into result: inout Result) {
+        var lineNumber = 0
+        var previous: String?
+        for line in text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline) {
+            lineNumber += 1
+            let classified = matcher.classify(String(line), path: path, previous: previous)
+            previous = String(line)
+            if let reason = classified.justified {
+                result.justified.append(JustifiedAddress(path: path, line: lineNumber, reason: reason))
+            }
+            for hit in classified.hits {
+                result.findings.append(DisclosureFinding(
+                    hit.disclosureClass, path: path, line: lineNumber, termOrdinal: hit.termOrdinal,
+                    derivedSource: hit.derivedSource))
+            }
+        }
     }
 }

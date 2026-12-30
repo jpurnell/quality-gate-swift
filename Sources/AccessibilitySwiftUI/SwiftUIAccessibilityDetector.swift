@@ -230,25 +230,8 @@ final class SwiftUIAccessibilityVisitor: SyntaxVisitor {
             return
         }
         // Walk the base chain: only Button controls, and skip when padding compensates.
-        var base: ExprSyntax? = member.base
-        var isButton = false
-        var hasPadding = false
-        while let expr = base {
-            if let call = expr.as(FunctionCallExprSyntax.self) {
-                if let ref = call.calledExpression.as(DeclReferenceExprSyntax.self),
-                   ref.baseName.text == "Button" {
-                    isButton = true
-                    break
-                }
-                if let innerMember = call.calledExpression.as(MemberAccessExprSyntax.self) {
-                    if innerMember.declName.baseName.text == "padding" { hasPadding = true }
-                    base = innerMember.base
-                    continue
-                }
-            }
-            base = expr.as(MemberAccessExprSyntax.self)?.base
-        }
-        guard isButton, !hasPadding else { return }
+        let chain = Self.modifierChain(from: member.base)
+        guard chain.isButton, !chain.hasPadding else { return }
 
         let location = member.period.startLocation(converter: converter)
         if let override = overrideIfExempted(line: location.line, ruleId: SwiftUIAccessibilityRule.hitTargetTooSmall) {
@@ -264,6 +247,28 @@ final class SwiftUIAccessibilityVisitor: SyntaxVisitor {
             ruleId: SwiftUIAccessibilityRule.hitTargetTooSmall,
             suggestedFix: "Give the control at least a 44x44 pt tappable area (increase the frame, or add .padding / .contentShape to extend the hit region)."
         ))
+    }
+
+    /// Walks a modifier chain down to its root: whether the root is a `Button`, and whether a `.padding` was passed on
+    /// the way.
+    private static func modifierChain(from start: ExprSyntax?) -> (isButton: Bool, hasPadding: Bool) {
+        var base: ExprSyntax? = start
+        var hasPadding = false
+        while let expr = base {
+            if let call = expr.as(FunctionCallExprSyntax.self) {
+                if let ref = call.calledExpression.as(DeclReferenceExprSyntax.self),
+                   ref.baseName.text == "Button" {
+                    return (true, hasPadding)
+                }
+                if let innerMember = call.calledExpression.as(MemberAccessExprSyntax.self) {
+                    if innerMember.declName.baseName.text == "padding" { hasPadding = true }
+                    base = innerMember.base
+                    continue
+                }
+            }
+            base = expr.as(MemberAccessExprSyntax.self)?.base
+        }
+        return (false, hasPadding)
     }
 
     /// Returns the numeric literal value of a labeled argument, if present and a plain number.

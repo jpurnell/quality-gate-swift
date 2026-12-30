@@ -234,36 +234,10 @@ public enum ClaimBody: Sendable, Equatable {
         var rest = Substring(text.trimmingCharacters(in: .whitespaces))
         guard !rest.isEmpty else { return nil }
 
-        var sign = 1.0
-        if rest.hasPrefix("-") {
-            sign = -1
-            rest = rest.dropFirst()
-        } else if rest.hasPrefix("+") {
-            rest = rest.dropFirst()
-        }
+        let sign = readSign(&rest)
         if rest.hasPrefix("$") { rest = rest.dropFirst() }
 
-        var digits = ""
-        var decimals = 0
-        var seenPoint = false
-        while let character = rest.first {
-            if character.isNumber {
-                digits.append(character)
-                if seenPoint { decimals += 1 }
-            } else if character == "," && !seenPoint {
-                // A group separator, not a delimiter — the list case already split on commas
-                // at the top level before reaching here.
-            } else if character == "." && !seenPoint {
-                // A full stop that closes a sentence is not a decimal point. Only treat it as
-                // one when a digit follows.
-                guard rest.dropFirst().first?.isNumber == true else { break }
-                seenPoint = true
-                digits.append(".")
-            } else {
-                break
-            }
-            rest = rest.dropFirst()
-        }
+        let (digits, decimals) = readDigits(&rest)
 
         guard !digits.isEmpty, let magnitude = Double(digits) else { return nil }
         var value = sign * magnitude
@@ -310,5 +284,54 @@ public enum ClaimBody: Sendable, Equatable {
         guard isUnit else { return nil }
 
         return (value, tolerance)
+    }
+
+    /// Consumes a leading `-` or `+`, returning the sign it gives.
+    private static func readSign(_ rest: inout Substring) -> Double {
+        if rest.hasPrefix("-") {
+            rest = rest.dropFirst()
+            return -1
+        }
+        if rest.hasPrefix("+") { rest = rest.dropFirst() }
+        return 1
+    }
+
+    /// What one character contributes to the number being read.
+    private enum DigitStep { case digit, separator, point, stop }
+
+    /// Consumes the number's digits, group separators and decimal point, returning the digits
+    /// (with the point) and how many follow the point.
+    private static func readDigits(_ rest: inout Substring) -> (digits: String, decimals: Int) {
+        var digits = ""
+        var decimals = 0
+        var seenPoint = false
+        while let character = rest.first {
+            switch digitStep(character, next: rest.dropFirst().first, seenPoint: seenPoint) {
+            case .digit:
+                digits.append(character)
+                if seenPoint { decimals += 1 }
+            case .separator:
+                break
+            case .point:
+                seenPoint = true
+                digits.append(".")
+            case .stop:
+                return (digits, decimals)
+            }
+            rest = rest.dropFirst()
+        }
+        return (digits, decimals)
+    }
+
+    private static func digitStep(_ character: Character, next: Character?, seenPoint: Bool) -> DigitStep {
+        if character.isNumber { return .digit }
+        guard !seenPoint else { return .stop }
+        // A group separator, not a delimiter — the list case already split on commas at the
+        // top level before reaching here.
+        if character == "," { return .separator }
+        // A full stop that closes a sentence is not a decimal point. Only treat it as one
+        // when a digit follows.
+        if character == "." { return next?.isNumber == true ? .point : .stop }
+        return .stop
     }
 }

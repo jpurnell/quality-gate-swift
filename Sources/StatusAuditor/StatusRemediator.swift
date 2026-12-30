@@ -34,129 +34,13 @@ public enum StatusRemediator {
         var unfixed: [Diagnostic] = []
 
         for diag in diagnostics {
-            guard let ruleId = diag.ruleId else {
-                unfixed.append(diag)
-                continue
-            }
-
-            switch ruleId {
-            case "status.module-marked-incomplete":
-                // Flip [ ] to [x]
-                if let line = diag.lineNumber, line >= 1, line <= lines.count {
-                    let original = lines[line - 1]
-                    let patched = original
-                        .replacingOccurrences(of: "- [ ]", with: "- [x]")
-                    if patched != original {
-                        lines[line - 1] = patched
-                        linesChanged += 1
-                    }
-                } else {
-                    unfixed.append(diag)
-                }
-
-            case "status.stub-description-mismatch":
-                // Remove "Stub only" or "Not started" from description
-                if let line = diag.lineNumber, line >= 1, line <= lines.count {
-                    let original = lines[line - 1]
-                    var patched = original
-                    for stub in ["Stub only", "stub only", "Not started", "not started", "Not implemented", "not implemented"] {
-                        patched = patched.replacingOccurrences(of: stub, with: "Implemented")
-                    }
-                    if patched != original {
-                        lines[line - 1] = patched
-                        linesChanged += 1
-                    }
-                } else {
-                    unfixed.append(diag)
-                }
-
-            case "status.test-count-drift":
-                // Update test count in parentheses
-                if let line = diag.lineNumber, line >= 1, line <= lines.count,
-                   let suggestedFix = diag.suggestedFix {
-                    let original = lines[line - 1]
-                    // Extract new count from suggestedFix: "Update test count to (N tests)"
-                    let pattern = #"\((\d+)\s+tests?\)"#
-                    let regex: NSRegularExpression
-                    do {
-                        regex = try NSRegularExpression(pattern: pattern)
-                    } catch {
-                        logger.warning("Failed to compile test-count regex: \(error.localizedDescription, privacy: .public)")
-                        unfixed.append(diag)
-                        continue
-                    }
-                    if let range = regex.firstMatch(
-                        in: original,
-                        range: NSRange(original.startIndex..., in: original)
-                       ) {
-                        // Find the new count from suggestedFix
-                        if let newMatch = regex.firstMatch(
-                            in: suggestedFix,
-                            range: NSRange(suggestedFix.startIndex..., in: suggestedFix)
-                        ),
-                           let newRange = Range(newMatch.range, in: suggestedFix),
-                           let oldRange = Range(range.range, in: original) {
-                            var patched = original
-                            patched.replaceSubrange(oldRange, with: String(suggestedFix[newRange]))
-                            lines[line - 1] = patched
-                            linesChanged += 1
-                        }
-                    }
-                } else {
-                    unfixed.append(diag)
-                }
-
-            case "status.roadmap-phase-stale":
-                // Replace (CURRENT) with (COMPLETE)
-                if let line = diag.lineNumber, line >= 1, line <= lines.count {
-                    let original = lines[line - 1]
-                    let patched = original
-                        .replacingOccurrences(of: "(CURRENT)", with: "(COMPLETE)")
-                    if patched != original {
-                        lines[line - 1] = patched
-                        linesChanged += 1
-                    }
-                } else {
-                    unfixed.append(diag)
-                }
-
-            case "status.last-updated-stale":
-                // Update date to today
-                if let line = diag.lineNumber, line >= 1, line <= lines.count {
-                    let original = lines[line - 1]
-                    let formatter = ISO8601DateFormatter()
-                    formatter.formatOptions = [.withFullDate]
-                    let today = formatter.string(from: Date.now)
-                    let datePattern = #"\d{4}-\d{2}-\d{2}"#
-                    let dateRegex: NSRegularExpression
-                    do {
-                        dateRegex = try NSRegularExpression(pattern: datePattern)
-                    } catch {
-                        logger.warning("Failed to compile date regex: \(error.localizedDescription, privacy: .public)")
-                        unfixed.append(diag)
-                        continue
-                    }
-                    if let match = dateRegex.firstMatch(
-                        in: original,
-                        range: NSRange(original.startIndex..., in: original)
-                       ),
-                       let range = Range(match.range, in: original) {
-                        var patched = original
-                        patched.replaceSubrange(range, with: today)
-                        lines[line - 1] = patched
-                        linesChanged += 1
-                    }
-                } else {
-                    unfixed.append(diag)
-                }
-
-            case "status.module-marked-complete-missing",
-                 "status.phantom-module",
-                 "status.doc-doc-conflict":
-                // These require human judgment — can't safely auto-fix
-                unfixed.append(diag)
-
-            default:
+            switch patch(for: diag, in: lines) {
+            case .replace(let line, let patched):
+                lines[line - 1] = patched
+                linesChanged += 1
+            case .noChange:
+                break
+            case .unfixed:
                 unfixed.append(diag)
             }
         }
@@ -185,5 +69,114 @@ public enum StatusRemediator {
         )
 
         return FixResult(modifications: [modification], unfixed: unfixed)
+    }
+
+    /// What one diagnostic does to the Master Plan.
+    private enum PatchOutcome {
+        /// Replace the 1-based `line` with `text`; counts as a patch.
+        case replace(line: Int, text: String)
+        /// The diagnostic was handled but its line needed no change.
+        case noChange
+        /// The diagnostic cannot be fixed automatically.
+        case unfixed
+    }
+
+    /// The patch for one diagnostic against the current `lines`.
+    private static func patch(for diag: Diagnostic, in lines: [String]) -> PatchOutcome {
+        guard let ruleId = diag.ruleId else { return .unfixed }
+        // Every fixable rule needs a line inside the file; without one it is unfixed.
+        guard let line = diag.lineNumber, line >= 1, line <= lines.count else { return .unfixed }
+        let original = lines[line - 1]
+
+        switch ruleId {
+        case "status.module-marked-incomplete":
+            // Flip [ ] to [x]
+            return changed(line, original, original.replacingOccurrences(of: "- [ ]", with: "- [x]"))
+
+        case "status.stub-description-mismatch":
+            // Remove "Stub only" or "Not started" from description
+            var patched = original
+            for stub in ["Stub only", "stub only", "Not started", "not started", "Not implemented", "not implemented"] {
+                patched = patched.replacingOccurrences(of: stub, with: "Implemented")
+            }
+            return changed(line, original, patched)
+
+        case "status.test-count-drift":
+            // Update test count in parentheses
+            guard let suggestedFix = diag.suggestedFix else { return .unfixed }
+            return patchTestCount(line, original, suggestedFix: suggestedFix)
+
+        case "status.roadmap-phase-stale":
+            // Replace (CURRENT) with (COMPLETE)
+            return changed(line, original, original.replacingOccurrences(of: "(CURRENT)", with: "(COMPLETE)"))
+
+        case "status.last-updated-stale":
+            // Update date to today
+            return patchLastUpdated(line, original)
+
+        case "status.module-marked-complete-missing",
+             "status.phantom-module",
+             "status.doc-doc-conflict":
+            // These require human judgment — can't safely auto-fix
+            return .unfixed
+
+        default:
+            return .unfixed
+        }
+    }
+
+    /// A replacement when the text actually changed, otherwise nothing to do.
+    private static func changed(_ line: Int, _ original: String, _ patched: String) -> PatchOutcome {
+        patched != original ? .replace(line: line, text: patched) : .noChange
+    }
+
+    /// Replaces the `(N tests)` count on the line with the one in `suggestedFix`.
+    private static func patchTestCount(_ line: Int, _ original: String, suggestedFix: String) -> PatchOutcome {
+        // Extract new count from suggestedFix: "Update test count to (N tests)"
+        let pattern = #"\((\d+)\s+tests?\)"#
+        let regex: NSRegularExpression
+        do {
+            regex = try NSRegularExpression(pattern: pattern)
+        } catch {
+            logger.warning("Failed to compile test-count regex: \(error.localizedDescription, privacy: .public)")
+            return .unfixed
+        }
+        guard let range = regex.firstMatch(
+            in: original,
+            range: NSRange(original.startIndex..., in: original)
+        ) else { return .noChange }
+        // Find the new count from suggestedFix
+        guard let newMatch = regex.firstMatch(
+            in: suggestedFix,
+            range: NSRange(suggestedFix.startIndex..., in: suggestedFix)
+        ),
+              let newRange = Range(newMatch.range, in: suggestedFix),
+              let oldRange = Range(range.range, in: original) else { return .noChange }
+        var patched = original
+        patched.replaceSubrange(oldRange, with: String(suggestedFix[newRange]))
+        return .replace(line: line, text: patched)
+    }
+
+    /// Replaces the first `YYYY-MM-DD` on the line with today's date.
+    private static func patchLastUpdated(_ line: Int, _ original: String) -> PatchOutcome {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withFullDate]
+        let today = formatter.string(from: Date.now)
+        let datePattern = #"\d{4}-\d{2}-\d{2}"#
+        let dateRegex: NSRegularExpression
+        do {
+            dateRegex = try NSRegularExpression(pattern: datePattern)
+        } catch {
+            logger.warning("Failed to compile date regex: \(error.localizedDescription, privacy: .public)")
+            return .unfixed
+        }
+        guard let match = dateRegex.firstMatch(
+            in: original,
+            range: NSRange(original.startIndex..., in: original)
+        ),
+              let range = Range(match.range, in: original) else { return .noChange }
+        var patched = original
+        patched.replaceSubrange(range, with: today)
+        return .replace(line: line, text: patched)
     }
 }

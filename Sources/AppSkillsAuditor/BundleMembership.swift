@@ -69,14 +69,7 @@ struct BundleMembership {
             let phases = (object["buildPhases"] as? [String] ?? []).filter {
                 objects[$0]?["isa"] as? String == "PBXResourcesBuildPhase"
             }
-            var listed: Set<String> = []
-            for phase in phases {
-                for buildFile in objects[phase]?["files"] as? [String] ?? [] {
-                    if let ref = objects[buildFile]?["fileRef"] as? String, let path = project.absolutePath(of: ref) {
-                        listed.insert(path)
-                    }
-                }
-            }
+            let listed = listedPaths(inPhases: phases, of: project)
             var synchronized: [(path: String, excluded: Set<String>)] = []
             for group in object["fileSystemSynchronizedGroups"] as? [String] ?? [] {
                 guard let path = project.absolutePath(of: group) else { continue }
@@ -86,6 +79,20 @@ struct BundleMembership {
                 name: object["name"] as? String ?? targetId, listed: listed, synchronized: synchronized))
         }
         return out.sorted { $0.name < $1.name }
+    }
+
+    /// The files a target's Resources build phases copy, by absolute path.
+    private static func listedPaths(inPhases phases: [String], of project: PBXProjectObjects) -> Set<String> {
+        let objects = project.objects
+        var listed: Set<String> = []
+        for phase in phases {
+            for buildFile in objects[phase]?["files"] as? [String] ?? [] {
+                if let ref = objects[buildFile]?["fileRef"] as? String, let path = project.absolutePath(of: ref) {
+                    listed.insert(path)
+                }
+            }
+        }
+        return listed
     }
 
     /// What a synchronized folder holds that this target does not copy as a resource.

@@ -103,22 +103,12 @@ public enum ChecklistParser {
     public static func items(in content: String) -> [ChecklistItem] {
         guard let item = itemRegex else { return [] }
         var found: [ChecklistItem] = []
-        var inFence = false
-        var fenceMarker: Character = "`"
+        var fence = FenceTracker()
 
         for (index, line) in content.lines.enumerated() {
             let trimmed = line.trimmingCharacters(in: .whitespaces)
-            if let first = trimmed.first, first == "`" || first == "~",
-               trimmed.prefix(while: { $0 == first }).count >= 3 {
-                if inFence {
-                    if first == fenceMarker { inFence = false }
-                } else {
-                    inFence = true
-                    fenceMarker = first
-                }
-                continue
-            }
-            guard !inFence else { continue }
+            if fence.consumeDelimiter(trimmed) { continue }
+            guard !fence.inFence else { continue }
 
             let range = NSRange(line.startIndex..<line.endIndex, in: line)
             guard let hit = item.firstMatch(in: line, range: range),
@@ -135,6 +125,28 @@ public enum ChecklistParser {
                 isStruck: text.contains("~~")))
         }
         return found
+    }
+
+    /// Whether the lines read so far leave the reader inside a fenced code block.
+    private struct FenceTracker {
+        private(set) var inFence = false
+        private var fenceMarker: Character = "`"
+
+        /// Updates the state for a fence delimiter — three or more backticks or tildes —
+        /// and reports whether `trimmed` was one. A fence closes only on its own marker.
+        mutating func consumeDelimiter(_ trimmed: String) -> Bool {
+            guard let first = trimmed.first, first == "`" || first == "~",
+                  trimmed.prefix(while: { $0 == first }).count >= 3 else {
+                return false
+            }
+            if inFence {
+                if first == fenceMarker { inFence = false }
+            } else {
+                inFence = true
+                fenceMarker = first
+            }
+            return true
+        }
     }
 
     /// The artifact name a checklist line is about.

@@ -200,6 +200,32 @@ public enum CheckerSelection {
         let configurationSelects = request.requested.isEmpty && request.profileBase == nil
 
         // 1. Retired ids, ahead of validation so the replacement is what the user reads.
+        try checkRetired(request, configurationSelects: configurationSelects, notices: &notices)
+
+        // 2. Unknown ids.
+        try checkUnknown(
+            request, known: known, allIDs: allIDs, configurationSelects: configurationSelects,
+            notices: &notices)
+
+        // 3. Resolve, and refuse an empty result.
+        let ids = baseIDs(request, allIDs: allIDs, applyingArgumentExclusions: true)
+        guard ids.isEmpty else { return Selection(ids: ids, notices: notices) }
+
+        if let profileBase = request.profileBase,
+           profileBase.isEmpty && request.requested.allSatisfy({ $0 == allSentinel }) {
+            throw .emptySelection(.profile)
+        }
+        // Something was selected before `--exclude` was applied, so the arguments emptied
+        // it. Otherwise the configuration did.
+        let beforeArgumentExclusions = baseIDs(request, allIDs: allIDs, applyingArgumentExclusions: false)
+        throw .emptySelection(beforeArgumentExclusions.isEmpty ? .configuration : .allExcluded)
+    }
+
+    /// Step 1 of `select`: throws for a retired id in a selecting list, and notes one in
+    /// an exclusion list, where it excludes nothing.
+    private static func checkRetired(
+        _ request: Request, configurationSelects: Bool, notices: inout [String]
+    ) throws(CheckerSelectionError) {
         let selecting = request.requested + (configurationSelects ? request.configuredEnabled : [])
         if let retired = selecting.first(where: { retiredIDs[$0] != nil }),
            let replacement = retiredIDs[retired] {
@@ -212,8 +238,14 @@ public enum CheckerSelection {
                     "\(flag) '\(id)' is no longer a checker (it moved to `\(replacement)`); nothing to exclude.")
             }
         }
+    }
 
-        // 2. Unknown ids.
+    /// Step 2 of `select`: throws for an unknown id the arguments or `enabledCheckers`
+    /// name, and notes one the other configured lists name.
+    private static func checkUnknown(
+        _ request: Request, known: Set<String>, allIDs: [String], configurationSelects: Bool,
+        notices: inout [String]
+    ) throws(CheckerSelectionError) {
         let unknownRequested = unique(request.requested.filter { $0 != allSentinel && !known.contains($0) })
         if !unknownRequested.isEmpty {
             throw .unknownCheckers(
@@ -242,19 +274,6 @@ public enum CheckerSelection {
                 notices.append("configuration: \(key) names '\(id)', which is not a checker; ignored.")
             }
         }
-
-        // 3. Resolve, and refuse an empty result.
-        let ids = baseIDs(request, allIDs: allIDs, applyingArgumentExclusions: true)
-        guard ids.isEmpty else { return Selection(ids: ids, notices: notices) }
-
-        if let profileBase = request.profileBase,
-           profileBase.isEmpty && request.requested.allSatisfy({ $0 == allSentinel }) {
-            throw .emptySelection(.profile)
-        }
-        // Something was selected before `--exclude` was applied, so the arguments emptied
-        // it. Otherwise the configuration did.
-        let beforeArgumentExclusions = baseIDs(request, allIDs: allIDs, applyingArgumentExclusions: false)
-        throw .emptySelection(beforeArgumentExclusions.isEmpty ? .configuration : .allExcluded)
     }
 
     // MARK: - Resolution
@@ -306,100 +325,108 @@ public enum CheckerSelection {
             let added = configuredIncluded.filter { !configuredEnabled.contains($0) }
             return (configuredEnabled + added).filter { !excludeSet.contains($0) }
         } else {
-            // Default (no --check, no config): everything except the opt-in checkers.
-            //
-            // `xcode-build` opts out on cost.
-            //
-            // `doc-code` used to opt out on *convention*, and the reasoning is kept here
-            // rather than deleted, because it was right at the time: the rule holds an
-            // article to being one compilable program, which a repository has to adopt
-            // before the verdict means anything. Imposed by default it reported a wall of
-            // true findings about documentation nobody had agreed to write that way — 76 of
-            // them against this package — and a gate that is red on arrival gets skipped,
-            // which costs more than the rule buys.
-            //
-            // That bar has now been met, which is why it is default-on: the catalogue is at
-            // 0 findings across 50 articles and 152 fences, with **zero**
-            // `<!-- docs:illustrative -->` markers. The convention was adopted by repairing
-            // the documentation, not by lowering the rule. Note that the wall of 76 was also
-            // partly the checker's own fault — it was silently failing to typecheck anything
-            // at all until the module-import barrier was fixed, so some of what looked like
-            // convention cost was a tooling defect wearing its costume.
-            //
-            // `doc-run` and `doc-claims` stay opt-in on a *stronger* convention still. Rung 2
-            // requires an article to run as one program, top to bottom, without a trap;
-            // rung 3 requires its documented figures to match what that program computes.
-            // Each is red on arrival for a catalogue that has not done the remediation, and
-            // the rollout shape that works is rule-and-remediation in one push — which is
-            // exactly the shape `doc-code` has just finished walking, so the precedent for
-            // promoting them later is now on the record rather than hypothetical.
-            //
-            // `doc-comment-code` is opt-in. It was promoted into the default set on
-            // 2026-08-27 and reverted the same night, and the reason is worth more than the
-            // one-line diff: the promotion was justified by a survey that did not cover the
-            // fleet it claimed to.
-            //
-            // What the promoting commit recorded was "39 gate-configured repositories
-            // surveyed, 5 red, 60 errors, all repaired first". The number 39 was real; the
-            // word "all" was not. The survey globbed `Swift/*/.quality-gate.yml` — one
-            // directory, one level deep — while `find` over the same tree returns 86. The
-            // 47 it missed were every repository living in a subdirectory: `Tools/`,
-            // `harbor/`, `Playgrounds/Math/`, `Embedded/`, `Princeton/`.
-            //
-            // That blind spot was not random with respect to the answer. A full sweep after
-            // the flip found 12 red repositories carrying 162 errors, and every single one
-            // of them was in a subdirectory — five in `Tools/`, which is where this package
-            // itself lives. The sampled 39 were green precisely because they were the
-            // top-level packages that had already had attention paid to them.
-            //
-            // So the bar `doc-code` met is unchanged and still right — adopt the convention
-            // by repairing the documentation, never by relaxing the rule. This rule has not
-            // met it yet. Re-promoting takes a survey enumerated with `find`, not a glob,
-            // and the 12 reds repaired first. Three of them (`MathKitPro`,
-            // `trace-package`, `book-companion`) are already done and stay done.
-            //
-            // Two findings from that sweep outlived the revert and are the reason it was
-            // not a total loss:
-            //
-            // First, a survey run as `--check doc-comment-code` does not run `build`, and
-            // this checker compiles against a built module rather than building one — so
-            // every cold-`.build` repository reports SKIPPED and reads as clean. Three
-            // "clean" repositories were red once `build` ran first. That is why
-            // `module-unavailable` is now a warning rather than a note, and why any future
-            // survey must invoke `--check build --check doc-comment-code`.
-            //
-            // Second, one repository cannot be evaluated at all. `Ignite` depends on
-            // swift-markdown, whose C target `cmark_gfm_extensions` the fence compile cannot
-            // reach; compilation stops at that barrier before a single fence is read, and
-            // 16 of its 17 findings are that barrier restated. Its docs are not implicated.
-            // It carries `excludedCheckers: [doc-comment-code]` until the fence compile
-            // learns to feed a package's C-target module maps to the compiler — which is the
-            // real fix, and is not this change. That entry stays load-bearing even while the
-            // rule is opt-in, because `--check all` still selects it and the pre-push hook
-            // runs `--check all`.
-            //
-            // `dependency-advisory-drift` is opt-in on a different ground from the rest: it is
-            // the one checker that opens a connection. `dependency-advisory` and
-            // `dependency-advisory-freshness` are in the default set and read only a snapshot
-            // and the clock; the live comparison belongs in a scheduled job, not in every
-            // pre-commit hook, where it would add a network round trip — and, offline, a
-            // ten-second timeout — to every commit in every repository.
-            // `mutation` builds and tests the package once per mutant, in a scratch clone: minutes to hours, which
-            // has no place in a commit hook. It is run on request (`quality-gate mutation`, `--check mutation`).
-            var optOut: Set<String> = [
-                "xcode-build", "doc-run", "doc-claims", "doc-comment-code", "doc-generated",
-                "dependency-advisory-drift", "mutation",
-            ]
-            if request.full { optOut.remove("xcode-build") }
-            optOut.subtract(configuredIncluded)
-            // `--exclude` is honoured here too, which it was not before. While `doc-code` was
-            // opt-in that gap was invisible: nothing in the default set was worth excluding,
-            // so `quality-gate --exclude doc-code` silently doing nothing cost nobody
-            // anything. Promoting a checker into the default set is exactly what makes the
-            // escape hatch load-bearing — a rule you cannot decline with the obvious flag is
-            // a rule that gets declined by not running the gate.
-            return allIDs.filter { !optOut.contains($0) && !excludeSet.contains($0) }
+            return defaultIDs(request, allIDs: allIDs, excluding: excludeSet)
         }
+    }
+
+    /// The default selection — no `--check`, no `enabledCheckers` — minus `excludeSet`.
+    private static func defaultIDs(
+        _ request: Request, allIDs: [String], excluding excludeSet: Set<String>
+    ) -> [String] {
+        let configuredIncluded = request.configuredIncluded
+        // Default (no --check, no config): everything except the opt-in checkers.
+        //
+        // `xcode-build` opts out on cost.
+        //
+        // `doc-code` used to opt out on *convention*, and the reasoning is kept here
+        // rather than deleted, because it was right at the time: the rule holds an
+        // article to being one compilable program, which a repository has to adopt
+        // before the verdict means anything. Imposed by default it reported a wall of
+        // true findings about documentation nobody had agreed to write that way — 76 of
+        // them against this package — and a gate that is red on arrival gets skipped,
+        // which costs more than the rule buys.
+        //
+        // That bar has now been met, which is why it is default-on: the catalogue is at
+        // 0 findings across 50 articles and 152 fences, with **zero**
+        // `<!-- docs:illustrative -->` markers. The convention was adopted by repairing
+        // the documentation, not by lowering the rule. Note that the wall of 76 was also
+        // partly the checker's own fault — it was silently failing to typecheck anything
+        // at all until the module-import barrier was fixed, so some of what looked like
+        // convention cost was a tooling defect wearing its costume.
+        //
+        // `doc-run` and `doc-claims` stay opt-in on a *stronger* convention still. Rung 2
+        // requires an article to run as one program, top to bottom, without a trap;
+        // rung 3 requires its documented figures to match what that program computes.
+        // Each is red on arrival for a catalogue that has not done the remediation, and
+        // the rollout shape that works is rule-and-remediation in one push — which is
+        // exactly the shape `doc-code` has just finished walking, so the precedent for
+        // promoting them later is now on the record rather than hypothetical.
+        //
+        // `doc-comment-code` is opt-in. It was promoted into the default set on
+        // 2026-08-27 and reverted the same night, and the reason is worth more than the
+        // one-line diff: the promotion was justified by a survey that did not cover the
+        // fleet it claimed to.
+        //
+        // What the promoting commit recorded was "39 gate-configured repositories
+        // surveyed, 5 red, 60 errors, all repaired first". The number 39 was real; the
+        // word "all" was not. The survey globbed `Swift/*/.quality-gate.yml` — one
+        // directory, one level deep — while `find` over the same tree returns 86. The
+        // 47 it missed were every repository living in a subdirectory: `Tools/`,
+        // `harbor/`, `Playgrounds/Math/`, `Embedded/`, `Princeton/`.
+        //
+        // That blind spot was not random with respect to the answer. A full sweep after
+        // the flip found 12 red repositories carrying 162 errors, and every single one
+        // of them was in a subdirectory — five in `Tools/`, which is where this package
+        // itself lives. The sampled 39 were green precisely because they were the
+        // top-level packages that had already had attention paid to them.
+        //
+        // So the bar `doc-code` met is unchanged and still right — adopt the convention
+        // by repairing the documentation, never by relaxing the rule. This rule has not
+        // met it yet. Re-promoting takes a survey enumerated with `find`, not a glob,
+        // and the 12 reds repaired first. Three of them (`MathKitPro`,
+        // `trace-package`, `book-companion`) are already done and stay done.
+        //
+        // Two findings from that sweep outlived the revert and are the reason it was
+        // not a total loss:
+        //
+        // First, a survey run as `--check doc-comment-code` does not run `build`, and
+        // this checker compiles against a built module rather than building one — so
+        // every cold-`.build` repository reports SKIPPED and reads as clean. Three
+        // "clean" repositories were red once `build` ran first. That is why
+        // `module-unavailable` is now a warning rather than a note, and why any future
+        // survey must invoke `--check build --check doc-comment-code`.
+        //
+        // Second, one repository cannot be evaluated at all. `Ignite` depends on
+        // swift-markdown, whose C target `cmark_gfm_extensions` the fence compile cannot
+        // reach; compilation stops at that barrier before a single fence is read, and
+        // 16 of its 17 findings are that barrier restated. Its docs are not implicated.
+        // It carries `excludedCheckers: [doc-comment-code]` until the fence compile
+        // learns to feed a package's C-target module maps to the compiler — which is the
+        // real fix, and is not this change. That entry stays load-bearing even while the
+        // rule is opt-in, because `--check all` still selects it and the pre-push hook
+        // runs `--check all`.
+        //
+        // `dependency-advisory-drift` is opt-in on a different ground from the rest: it is
+        // the one checker that opens a connection. `dependency-advisory` and
+        // `dependency-advisory-freshness` are in the default set and read only a snapshot
+        // and the clock; the live comparison belongs in a scheduled job, not in every
+        // pre-commit hook, where it would add a network round trip — and, offline, a
+        // ten-second timeout — to every commit in every repository.
+        // `mutation` builds and tests the package once per mutant, in a scratch clone: minutes to hours, which
+        // has no place in a commit hook. It is run on request (`quality-gate mutation`, `--check mutation`).
+        var optOut: Set<String> = [
+            "xcode-build", "doc-run", "doc-claims", "doc-comment-code", "doc-generated",
+            "dependency-advisory-drift", "mutation",
+        ]
+        if request.full { optOut.remove("xcode-build") }
+        optOut.subtract(configuredIncluded)
+        // `--exclude` is honoured here too, which it was not before. While `doc-code` was
+        // opt-in that gap was invisible: nothing in the default set was worth excluding,
+        // so `quality-gate --exclude doc-code` silently doing nothing cost nobody
+        // anything. Promoting a checker into the default set is exactly what makes the
+        // escape hatch load-bearing — a rule you cannot decline with the obvious flag is
+        // a rule that gets declined by not running the gate.
+        return allIDs.filter { !optOut.contains($0) && !excludeSet.contains($0) }
     }
 
     /// `ids` without repeats, first occurrence kept.

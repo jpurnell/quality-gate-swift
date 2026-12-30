@@ -87,29 +87,9 @@ public enum PulseSectionRenderer: Sendable {
             let rule = String(cluster.ruleId.prefix(ruleWidth - 1))
                 .padding(toLength: ruleWidth, withPad: " ", startingAt: 0)
 
-            let lastWeek: String
-            if let prior = cluster.priorOccurrenceCount,
-               let priorProj = cluster.priorProjectCount {
-                lastWeek = "\(prior)x/\(priorProj)p"
-            } else if cluster.isRecurring {
-                lastWeek = "?"
-            } else {
-                lastWeek = ANSICodes.fg(.cyan) + "NEW" + ANSICodes.reset
-            }
-
+            let lastWeek = lastWeekCell(cluster)
             let thisWeek = "\(cluster.occurrenceCount)x/\(cluster.affectedProjectCount)p"
-
-            let current: String
-            if let cur = cluster.currentOccurrenceCount,
-               let curProj = cluster.currentProjectCount {
-                if cur == 0 {
-                    current = ANSICodes.fg(.green) + "RESOLVED" + ANSICodes.reset
-                } else {
-                    current = "\(cur)x/\(curProj)p"
-                }
-            } else {
-                current = ANSICodes.dim + "N/A" + ANSICodes.reset
-            }
+            let current = currentCell(cluster)
 
             let lastWeekPad = padVisible(lastWeek, to: colWidth)
             let thisWeekPad = padVisible(thisWeek, to: colWidth)
@@ -139,29 +119,7 @@ public enum PulseSectionRenderer: Sendable {
         let projectCount = grouped.count
         let totalCount = anomalies.count
 
-        struct ProjectSummary {
-            let scope: String
-            let top: StatisticalAnomaly
-            let otherMetrics: [String]
-            let count: Int
-        }
-
-        let summaries: [ProjectSummary] = grouped.map { scope, items in
-            let sorted = items.sorted { a, b in
-                if a.severity != b.severity { return a.severity > b.severity }
-                return abs(a.zScore) > abs(b.zScore)
-            }
-            let top = sorted[0]
-            let others = sorted.dropFirst().map { a in
-                let arrow = a.direction == .negative ? "\u{2193}" : "\u{2191}"
-                return "\(a.metric)\(arrow)"
-            }
-            let uniqueOthers = Array(Set(others)).sorted()
-            return ProjectSummary(scope: scope, top: top, otherMetrics: uniqueOthers, count: items.count)
-        }.sorted { a, b in
-            if a.top.severity != b.top.severity { return a.top.severity > b.top.severity }
-            return abs(a.top.zScore) > abs(b.top.zScore)
-        }
+        let summaries = anomalySummaries(grouped)
 
         let maxNameLen = min(summaries.map(\.scope.count).max() ?? 0, 28)
 
@@ -169,29 +127,7 @@ public enum PulseSectionRenderer: Sendable {
         lines.append(boxRow("  Anomalies (\(projectCount) projects, \(totalCount) signals):", width: width))
 
         for summary in summaries {
-            let a = summary.top
-            let upIsGood = a.metric == "passRate"
-            let isUp = a.direction == .positive
-            let isGood = upIsGood ? isUp : !isUp
-            let directionArrow = isUp ? "\u{2191}" : "\u{2193}"
-            let zStr = abs(a.zScore).formatted(.number.precision(.fractionLength(2)))
-            let icon: String
-            if isGood {
-                icon = ANSICodes.fg(.green) + "\u{2713}" + ANSICodes.reset
-            } else {
-                let z = abs(a.zScore)
-                let color = ZScoreSeverity(magnitude: z).colour
-                icon = color + "\u{26A0}" + ANSICodes.reset
-            }
-            let name = summary.scope.padding(toLength: maxNameLen, withPad: " ", startingAt: 0)
-            let detail = "\(a.metric) z=\(zStr) (\(a.severity.rawValue), \(directionArrow))"
-
-            if summary.count > 1 {
-                let extras = summary.otherMetrics.prefix(3).joined(separator: ", ")
-                lines.append(boxRow("    \(icon) \(name)  \(detail)  +\(summary.count - 1) more: \(extras)", width: width))
-            } else {
-                lines.append(boxRow("    \(icon) \(name)  \(detail)", width: width))
-            }
+            lines.append(boxRow(anomalyLine(summary, nameWidth: maxNameLen), width: width))
         }
 
         lines.append(boxRow("", width: width))
@@ -379,29 +315,111 @@ public enum PulseSectionRenderer: Sendable {
                 result.append("")
                 continue
             }
-            let words = trimmed.split(separator: " ", omittingEmptySubsequences: true)
-            var current = ""
-            for word in words {
-                let candidate = current.isEmpty ? String(word) : "\(current) \(word)"
-                if candidate.count <= maxWidth {
-                    current = candidate
-                } else {
-                    if !current.isEmpty { result.append(current) }
-                    if word.count > maxWidth {
-                        var remaining = String(word)
-                        while remaining.count > maxWidth {
-                            result.append(String(remaining.prefix(maxWidth)))
-                            remaining = String(remaining.dropFirst(maxWidth))
-                        }
-                        current = remaining
-                    } else {
-                        current = String(word)
-                    }
-                }
-            }
-            if !current.isEmpty { result.append(current) }
+            result.append(contentsOf: wrapParagraph(trimmed, to: maxWidth))
         }
         return result
+    }
+
+    /// Greedy word wrap of one non-empty paragraph; a word longer than the width is broken
+    /// into width-sized pieces, its last piece starting the next line.
+    private static func wrapParagraph(_ paragraph: String, to maxWidth: Int) -> [String] {
+        var result: [String] = []
+        let words = paragraph.split(separator: " ", omittingEmptySubsequences: true)
+        var current = ""
+        for word in words {
+            let candidate = current.isEmpty ? String(word) : "\(current) \(word)"
+            if candidate.count <= maxWidth {
+                current = candidate
+                continue
+            }
+            if !current.isEmpty { result.append(current) }
+            var remaining = String(word)
+            while remaining.count > maxWidth {
+                result.append(String(remaining.prefix(maxWidth)))
+                remaining = String(remaining.dropFirst(maxWidth))
+            }
+            current = remaining
+        }
+        if !current.isEmpty { result.append(current) }
+        return result
+    }
+
+    /// The "Last Wk" cell: prior counts, "?" for a recurring cluster without them, else NEW.
+    private static func lastWeekCell(_ cluster: ViolationCluster) -> String {
+        if let prior = cluster.priorOccurrenceCount,
+           let priorProj = cluster.priorProjectCount {
+            return "\(prior)x/\(priorProj)p"
+        } else if cluster.isRecurring {
+            return "?"
+        } else {
+            return ANSICodes.fg(.cyan) + "NEW" + ANSICodes.reset
+        }
+    }
+
+    /// The "Current" cell: present counts, RESOLVED at zero, N/A when unknown.
+    private static func currentCell(_ cluster: ViolationCluster) -> String {
+        guard let cur = cluster.currentOccurrenceCount,
+              let curProj = cluster.currentProjectCount else {
+            return ANSICodes.dim + "N/A" + ANSICodes.reset
+        }
+        if cur == 0 {
+            return ANSICodes.fg(.green) + "RESOLVED" + ANSICodes.reset
+        }
+        return "\(cur)x/\(curProj)p"
+    }
+
+    /// One project's anomalies: the most severe, and the other metrics that moved.
+    private struct AnomalySummary {
+        let scope: String
+        let top: StatisticalAnomaly
+        let otherMetrics: [String]
+        let count: Int
+    }
+
+    /// Orders anomalies most severe first, then by |z| descending.
+    private static func moreSevere(_ a: StatisticalAnomaly, _ b: StatisticalAnomaly) -> Bool {
+        if a.severity != b.severity { return a.severity > b.severity }
+        return abs(a.zScore) > abs(b.zScore)
+    }
+
+    /// One summary per project, most severe project first.
+    private static func anomalySummaries(_ grouped: [String: [StatisticalAnomaly]]) -> [AnomalySummary] {
+        grouped.map { scope, items in
+            let sorted = items.sorted(by: moreSevere)
+            let top = sorted[0]
+            let others = sorted.dropFirst().map { a in
+                let arrow = a.direction == .negative ? "\u{2193}" : "\u{2191}"
+                return "\(a.metric)\(arrow)"
+            }
+            let uniqueOthers = Array(Set(others)).sorted()
+            return AnomalySummary(scope: scope, top: top, otherMetrics: uniqueOthers, count: items.count)
+        }.sorted { a, b in moreSevere(a.top, b.top) }
+    }
+
+    /// The row for one project's anomalies, before boxing.
+    private static func anomalyLine(_ summary: AnomalySummary, nameWidth: Int) -> String {
+        let a = summary.top
+        let upIsGood = a.metric == "passRate"
+        let isUp = a.direction == .positive
+        let isGood = upIsGood ? isUp : !isUp
+        let directionArrow = isUp ? "\u{2191}" : "\u{2193}"
+        let zStr = abs(a.zScore).formatted(.number.precision(.fractionLength(2)))
+        let icon: String
+        if isGood {
+            icon = ANSICodes.fg(.green) + "\u{2713}" + ANSICodes.reset
+        } else {
+            let z = abs(a.zScore)
+            let color = ZScoreSeverity(magnitude: z).colour
+            icon = color + "\u{26A0}" + ANSICodes.reset
+        }
+        let name = summary.scope.padding(toLength: nameWidth, withPad: " ", startingAt: 0)
+        let detail = "\(a.metric) z=\(zStr) (\(a.severity.rawValue), \(directionArrow))"
+
+        guard summary.count > 1 else {
+            return "    \(icon) \(name)  \(detail)"
+        }
+        let extras = summary.otherMetrics.prefix(3).joined(separator: ", ")
+        return "    \(icon) \(name)  \(detail)  +\(summary.count - 1) more: \(extras)"
     }
 
     private static func stripMarkdown(_ text: String) -> String {

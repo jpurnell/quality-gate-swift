@@ -247,16 +247,7 @@ final class MigrationRenderer {
         let lifecycle = analysis.lifecycles[node.id]
         let effects = node.signature.effectSpecifiers
 
-        let throwing: Throwing
-        if effects?.throwsClause != nil {
-            throwing = .yes
-        } else if lifecycle == .deinitializer {
-            throwing = .fixed("deinit")
-        } else if testName != nil || lifecycle == .initializer {
-            throwing = .canBeAdded
-        } else {
-            throwing = .fixed(node.name.text)
-        }
+        let throwing = Self.throwing(node, isTest: testName != nil, lifecycle: lifecycle)
         scopes.append(Scope(throwing: throwing, mutableLocals: MutableLocals.names(in: node)))
         // A binding's name has to be unique in its function, not in the file: `next` in one
         // test does not make the next test's `next2`.
@@ -266,15 +257,7 @@ final class MigrationRenderer {
         let needsThrows = scopes.removeLast().needsThrows
 
         if let lifecycle, let block = node.body, let body {
-            let attributes = node.attributes.isEmpty ? "" : trimmed(node.attributes) + " "
-            switch lifecycle {
-            case .initializer:
-                var signature = effects.map { " " + $0.trimmedDescription } ?? ""
-                if needsThrows { signature += " throws" }
-                return attributes + "init()" + signature + " " + strip(body, of: Syntax(block))
-            case .deinitializer:
-                return attributes + "deinit " + strip(body, of: Syntax(block))
-            }
+            return lifecycleReplacement(node, lifecycle: lifecycle, block: block, body: body, needsThrows: needsThrows)
         }
 
         if needsThrows {
@@ -290,6 +273,32 @@ final class MigrationRenderer {
         guard testName != nil else { return function }
         let traits = analysis.traits[node.id].map { "(\($0))" } ?? ""
         return "@Test\(traits) " + function
+    }
+
+    /// Whether a function's signature may gain `throws`, and if not, why.
+    private static func throwing(
+        _ node: FunctionDeclSyntax, isTest: Bool, lifecycle: MigrationAnalysis.Lifecycle?
+    ) -> Throwing {
+        if node.signature.effectSpecifiers?.throwsClause != nil { return .yes }
+        if lifecycle == .deinitializer { return .fixed("deinit") }
+        if isTest || lifecycle == .initializer { return .canBeAdded }
+        return .fixed(node.name.text)
+    }
+
+    /// A lifecycle method rendered as `init()` (keeping its effects, gaining `throws` if needed) or `deinit`.
+    private func lifecycleReplacement(
+        _ node: FunctionDeclSyntax, lifecycle: MigrationAnalysis.Lifecycle, block: CodeBlockSyntax, body: String,
+        needsThrows: Bool
+    ) -> String {
+        let attributes = node.attributes.isEmpty ? "" : trimmed(node.attributes) + " "
+        switch lifecycle {
+        case .initializer:
+            var signature = node.signature.effectSpecifiers.map { " " + $0.trimmedDescription } ?? ""
+            if needsThrows { signature += " throws" }
+            return attributes + "init()" + signature + " " + strip(body, of: Syntax(block))
+        case .deinitializer:
+            return attributes + "deinit " + strip(body, of: Syntax(block))
+        }
     }
 
     /// `return XCTFail("…")`: `XCTFail` returned `Void`, so this returned it. `Issue.record`

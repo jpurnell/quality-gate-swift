@@ -207,35 +207,45 @@ public struct MacroDiagnosis: Sendable, Equatable {
               let assign = source[keyword.upperBound...].firstIndex(of: "="),
               let open = source[assign...].firstIndex(of: "[") else { return [] }
 
-        var depth = 0
-        var end: String.Index?
-        var index = open
-        while index < source.endIndex {
-            if source[index] == "[" { depth += 1 }
-            else if source[index] == "]" {
-                depth -= 1
-                if depth == 0 { end = index; break }
-            }
-            index = source.index(after: index)
-        }
-        guard let end else { return [] }
+        guard let end = matchingBracket(in: source, from: open) else { return [] }
 
         var names: Set<String> = []
         let body = source[source.index(after: open)..<end]
         var searchStart = body.startIndex
         while let dotSelf = body.range(of: ".self", range: searchStart..<body.endIndex) {
-            var nameEnd = dotSelf.lowerBound
-            var name = ""
-            while nameEnd > body.startIndex {
-                let previous = body.index(before: nameEnd)
-                let character = body[previous]
-                guard character.isLetter || character.isNumber || character == "_" else { break }
-                name.insert(character, at: name.startIndex)
-                nameEnd = previous
-            }
+            let name = identifier(endingAt: dotSelf.lowerBound, in: body)
             if !name.isEmpty { names.insert(name) }
             searchStart = dotSelf.upperBound
         }
         return names.sorted()
+    }
+
+    /// The `]` that closes the `[` at `open`, or `nil` if it is never closed.
+    private static func matchingBracket(in source: String, from open: String.Index) -> String.Index? {
+        var depth = 0
+        var index = open
+        while index < source.endIndex {
+            if source[index] == "[" { depth += 1 }
+            else if source[index] == "]" {
+                depth -= 1
+                if depth == 0 { return index }
+            }
+            index = source.index(after: index)
+        }
+        return nil
+    }
+
+    /// The identifier characters immediately before `end` in `body` — empty if there are none.
+    private static func identifier(endingAt end: Substring.Index, in body: Substring) -> String {
+        var nameEnd = end
+        var name = ""
+        while nameEnd > body.startIndex {
+            let previous = body.index(before: nameEnd)
+            let character = body[previous]
+            guard character.isLetter || character.isNumber || character == "_" else { break }
+            name.insert(character, at: name.startIndex)
+            nameEnd = previous
+        }
+        return name
     }
 }

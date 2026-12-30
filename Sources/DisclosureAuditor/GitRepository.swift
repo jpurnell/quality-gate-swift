@@ -134,11 +134,21 @@ public struct GitRepository: Sendable {
     public func addedLines(in commits: [String]) -> [(commit: String, path: String, line: String, previous: String?)]? {
         guard !commits.isEmpty else { return [] }
         guard let out = git(["show", "-U1", "--format=%x01%H", "--no-color", "--no-ext-diff"] + commits) else { return nil }
-        var lines: [(String, String, String, String?)] = []
-        var commit = ""
-        var path = ""
-        var previous: String?
+        var parser = AddedLinesParser()
         for line in out.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline) {
+            parser.consume(line)
+        }
+        return parser.lines
+    }
+
+    /// The state of reading `git show` output for `addedLines(in:)`, one line at a time.
+    private struct AddedLinesParser {
+        var lines: [(commit: String, path: String, line: String, previous: String?)] = []
+        private var commit = ""
+        private var path = ""
+        private var previous: String?
+
+        mutating func consume(_ line: Substring) {
             if line.hasPrefix("\u{01}") {
                 commit = String(line.dropFirst())
                 path = ""
@@ -154,7 +164,6 @@ public struct GitRepository: Sendable {
                 previous = String(line.dropFirst())
             }
         }
-        return lines
     }
 
     /// Commits that first added a path matching one of the pathspecs, oldest first.
@@ -207,17 +216,25 @@ public struct GitRepository: Sendable {
         guard let names = git(["diff-index", "--name-only", "-z", "--cached", "--no-renames", "--diff-filter=ACMR", base]),
               let diff = git(["-c", "core.quotePath=false", "diff", "-U1"] + common + [base])
         else { return nil }
-        var lines: [StagedLine] = []
-        var path = ""
-        var next = 0
-        var previous: String?
+        var parser = StagedDiffParser()
         for raw in diff.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline) {
+            parser.consume(raw)
+        }
+        return (parser.lines, names.split(separator: "\0").map(String.init))
+    }
+
+    /// The state of reading the staged diff for `stagedChanges()`, one line at a time.
+    private struct StagedDiffParser {
+        var lines: [StagedLine] = []
+        private var path = ""
+        private var next = 0
+        private var previous: String?
+
+        mutating func consume(_ raw: Substring) {
             if raw.hasPrefix("+++ ") {
-                if raw.hasPrefix("+++ b/") { path = String(raw.dropFirst(6)) }
-                else if raw.hasPrefix("+++ \"b/") { path = String(raw.dropFirst(7).dropLast()) }
-                else { path = "" }
+                path = Self.newPath(fromHeader: raw)
             } else if raw.hasPrefix("@@") {
-                next = Self.newStart(ofHunk: raw)
+                next = GitRepository.newStart(ofHunk: raw)
                 previous = nil
             } else if raw.hasPrefix("+"), !path.isEmpty {
                 lines.append(StagedLine(path: path, line: next, text: String(raw.dropFirst()), previous: previous))
@@ -228,7 +245,13 @@ public struct GitRepository: Sendable {
                 next += 1
             }
         }
-        return (lines, names.split(separator: "\0").map(String.init))
+
+        /// The new-file path a `+++ ` header names, or empty for `/dev/null`.
+        private static func newPath(fromHeader raw: Substring) -> String {
+            if raw.hasPrefix("+++ b/") { return String(raw.dropFirst(6)) }
+            if raw.hasPrefix("+++ \"b/") { return String(raw.dropFirst(7).dropLast()) }
+            return ""
+        }
     }
 
     /// The first new-file line of a hunk header `@@ -a,b +c,d @@`.

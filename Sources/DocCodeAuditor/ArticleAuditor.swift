@@ -228,6 +228,15 @@ public enum ArticleAuditor {
         return reduce(output: output)
     }
 
+    /// One `: error: ` line of compiler output: its message, the line of the assembled program
+    /// it names (if any), and whether it says a module could not be loaded.
+    private static func parseErrorLine(_ line: String) -> (message: String, number: Int?, isModuleBarrier: Bool)? {
+        guard let range = line.range(of: ": error: ") else { return nil }
+        let message = String(line[range.upperBound...])
+        let isModuleBarrier = message.hasPrefix("no such module") || isModuleLoadFailure(message)
+        return (message, lineNumber(inHead: line[line.startIndex..<range.lowerBound]), isModuleBarrier)
+    }
+
     /// Reduces raw compiler output to first-per-line errors plus, if any, the barrier that
     /// stopped the compilation.
     ///
@@ -240,37 +249,33 @@ public enum ArticleAuditor {
         var barrier: String?
 
         for line in output.lines {
-            guard let range = line.range(of: ": error: ") else { continue }
-            let message = String(line[range.upperBound...])
+            guard let parsed = parseErrorLine(line) else { continue }
 
-            if message.hasPrefix("no such module") || isModuleLoadFailure(message) {
-                // This one *does* carry a source location — it names the `import` line — so
-                // without the explicit check it would be filed as an ordinary compile error,
-                // sending the reader to fix a line whose real problem is the build. Record
-                // the first barrier and keep going; the rest of the output behind it is not
-                // a measurement of the documentation.
-                barrier = barrier ?? message
+            // A module that could not be loaded *does* carry a source location — it names the
+            // `import` line — so without the explicit check it would be filed as an ordinary
+            // compile error, sending the reader to fix a line whose real problem is the build.
+            // Record the first barrier and keep going; the rest of the output behind it is not
+            // a measurement of the documentation.
+            //
+            // An error the compiler could not attach to a line of the assembled program is, by
+            // construction, not a statement about a line of the article — it is a statement
+            // about whether the article could be read at all. Discarding it was how `missing
+            // required module '_SwiftSyntaxCShims'` became invisible, leaving `(errors: [],
+            // barrier: nil)`: a verdict indistinguishable from a clean article, for a
+            // compilation that never reached typechecking.
+            //
+            // Structural rather than a list of phrasings, deliberately. A list would have to
+            // be extended every time the compiler learns a new way to say it could not
+            // proceed, and the cost of missing an entry is silence.
+            if parsed.isModuleBarrier || parsed.number == nil {
+                barrier = barrier ?? parsed.message
             }
-
-            guard let number = lineNumber(inHead: line[line.startIndex..<range.lowerBound]) else {
-                // An error the compiler could not attach to a line of the assembled program
-                // is, by construction, not a statement about a line of the article — it is a
-                // statement about whether the article could be read at all. Discarding it
-                // was how `missing required module '_SwiftSyntaxCShims'` became invisible,
-                // leaving `(errors: [], barrier: nil)`: a verdict indistinguishable from a
-                // clean article, for a compilation that never reached typechecking.
-                //
-                // Structural rather than a list of phrasings, deliberately. A list would
-                // have to be extended every time the compiler learns a new way to say it
-                // could not proceed, and the cost of missing an entry is silence.
-                barrier = barrier ?? message
-                continue
-            }
+            guard let number = parsed.number else { continue }
             // One error per source line. The rest are cascade: a single unresolved
             // identifier produces a dozen downstream complaints, and reporting all of them
             // makes the article look far worse than the repair actually is.
             guard seenLines.insert(number).inserted else { continue }
-            errors.append(RawError(line: number, message: message))
+            errors.append(RawError(line: number, message: parsed.message))
         }
 
         // Everything *behind* a barrier is cascade, not measurement. Keeping it is how one

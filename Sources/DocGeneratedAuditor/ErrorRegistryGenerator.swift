@@ -133,20 +133,15 @@ public struct ErrorRegistryGenerator: RegionGenerator {
         static func abstract(from trivia: Trivia) -> String {
             var lines: [String] = []
             for piece in trivia {
-                switch piece {
-                case .docLineComment(let text):
-                    let body = text.hasPrefix("///")
-                        ? String(text.dropFirst(3)).trimmingCharacters(in: .whitespaces)
-                        : text.trimmingCharacters(in: .whitespaces)
-                    if body.isEmpty {
-                        if !lines.isEmpty { return join(lines) }
-                    } else {
-                        lines.append(body)
-                    }
-                case .docBlockComment:
-                    continue
-                default:
-                    continue
+                // Only `///` lines contribute; a `/** */` block and every other piece are skipped.
+                guard case .docLineComment(let text) = piece else { continue }
+                let body = text.hasPrefix("///")
+                    ? String(text.dropFirst(3)).trimmingCharacters(in: .whitespaces)
+                    : text.trimmingCharacters(in: .whitespaces)
+                if body.isEmpty {
+                    if !lines.isEmpty { return join(lines) }
+                } else {
+                    lines.append(body)
                 }
             }
             return join(lines)

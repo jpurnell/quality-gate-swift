@@ -459,33 +459,7 @@ public enum HTMLReportRenderer: Sendable {
             summaryItems += "<span style=\"color: \(color);\">\(arrow) \(count) \(dir.rawValue)</span> "
         }
 
-        var topMovers = ""
-        let validTrajectories = trajectories
-            .filter { $0.direction != .insufficient }
-            .sorted { abs($0.slope) > abs($1.slope) }
-        let top = Array(validTrajectories.prefix(5))
-        if !top.isEmpty {
-            var rows = ""
-            for traj in top {
-                let arrow = traj.slope >= 0 ? "&#x2191;" : "&#x2193;"
-                let color = traj.slope >= 0 ? "var(--green)" : "var(--red)"
-                let slopeStr = abs(traj.slope).formatted(.number.precision(.fractionLength(3)))
-                rows += """
-                <tr>
-                <td>\(escapeHTML(traj.projectID))</td>
-                <td style="color: \(color);">\(arrow) \(slopeStr)</td>
-                <td>\(traj.direction.rawValue)</td>
-                </tr>
-                """
-            }
-            topMovers = """
-            <h3>Top Movers</h3>
-            <table>
-            <thead><tr><th>Project</th><th>Slope</th><th>Direction</th></tr></thead>
-            <tbody>\(rows)</tbody>
-            </table>
-            """
-        }
+        let topMovers = renderTopMovers(trajectories)
 
         return """
         <section class="trajectories">
@@ -493,6 +467,35 @@ public enum HTMLReportRenderer: Sendable {
         <div class="trajectory-summary">\(summaryItems)</div>
         \(topMovers)
         </section>
+        """
+    }
+
+    /// The five steepest-sloped projects, as a table, or `""` when none has a direction.
+    private static func renderTopMovers(_ trajectories: [ProjectTrajectory]) -> String {
+        let validTrajectories = trajectories
+            .filter { $0.direction != .insufficient }
+            .sorted { abs($0.slope) > abs($1.slope) }
+        let top = Array(validTrajectories.prefix(5))
+        guard !top.isEmpty else { return "" }
+        var rows = ""
+        for traj in top {
+            let arrow = traj.slope >= 0 ? "&#x2191;" : "&#x2193;"
+            let color = traj.slope >= 0 ? "var(--green)" : "var(--red)"
+            let slopeStr = abs(traj.slope).formatted(.number.precision(.fractionLength(3)))
+            rows += """
+            <tr>
+            <td>\(escapeHTML(traj.projectID))</td>
+            <td style="color: \(color);">\(arrow) \(slopeStr)</td>
+            <td>\(traj.direction.rawValue)</td>
+            </tr>
+            """
+        }
+        return """
+        <h3>Top Movers</h3>
+        <table>
+        <thead><tr><th>Project</th><th>Slope</th><th>Direction</th></tr></thead>
+        <tbody>\(rows)</tbody>
+        </table>
         """
     }
 

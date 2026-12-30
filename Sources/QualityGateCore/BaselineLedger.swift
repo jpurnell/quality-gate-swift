@@ -213,21 +213,10 @@ public struct BaselineLedger: Sendable, Equatable {
     /// - Parameter projectRoot: The root the ledger sits in.
     /// - Returns: The rewritten ledger, the number of records changed, and what was left.
     public func relativized(projectRoot: URL) -> Relativization {
-        var resolved: [Int: String] = [:]
-        var recordedRoots: Set<[String]> = []
-        var pending: [Int] = []
-
-        for (index, record) in records.enumerated() {
-            guard let path = record.filePath, path.hasPrefix("/") else { continue }
-            if let relative = Self.repoRelativePath(path, projectRoot: projectRoot) {
-                resolved[index] = relative
-            } else if let found = Self.existingSuffix(of: path, under: projectRoot) {
-                resolved[index] = found.relative
-                recordedRoots.insert(found.recordedRoot)
-            } else {
-                pending.append(index)
-            }
-        }
+        let direct = resolveDirectly(projectRoot: projectRoot)
+        var resolved = direct.resolved
+        let recordedRoots = direct.recordedRoots
+        let pending = direct.pending
 
         var unresolved: [String] = []
         // Longest first, so a root nested inside another revealed root wins.
@@ -254,6 +243,30 @@ public struct BaselineLedger: Sendable, Equatable {
         }
         return Relativization(
             ledger: BaselineLedger(records: rewritten), rewritten: resolved.count, unresolved: unresolved)
+    }
+
+    /// Rules 1 and 2 of `relativized(projectRoot:)`: each absolute path resolved inside
+    /// `projectRoot` or by an existing suffix, the roots those suffixes revealed, and the
+    /// indices of the records neither rule accounted for, left for rule 3.
+    private func resolveDirectly(
+        projectRoot: URL
+    ) -> (resolved: [Int: String], recordedRoots: Set<[String]>, pending: [Int]) {
+        var resolved: [Int: String] = [:]
+        var recordedRoots: Set<[String]> = []
+        var pending: [Int] = []
+
+        for (index, record) in records.enumerated() {
+            guard let path = record.filePath, path.hasPrefix("/") else { continue }
+            if let relative = Self.repoRelativePath(path, projectRoot: projectRoot) {
+                resolved[index] = relative
+            } else if let found = Self.existingSuffix(of: path, under: projectRoot) {
+                resolved[index] = found.relative
+                recordedRoots.insert(found.recordedRoot)
+            } else {
+                pending.append(index)
+            }
+        }
+        return (resolved, recordedRoots, pending)
     }
 
     /// The longest trailing run of `path`'s components that names an existing file under `root`.

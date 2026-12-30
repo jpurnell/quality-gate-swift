@@ -159,19 +159,24 @@ private final class DriftVisitor: SyntaxVisitor {
             guard let label = argument.label?.text else { continue }
             let value = argument.expression
             if Self.hexLabels.contains(label) {
-                if let integer = value.as(IntegerLiteralExprSyntax.self),
-                   let rgb = RGBTriple.parse(integerLiteral: integer.literal.text, requireFullWidth: false) {
-                    reportColour(integer, rgb: rgb, spelling: integer.literal.text)
-                } else if let string = value.as(StringLiteralExprSyntax.self),
-                          let text = Self.plainText(of: string),
-                          let rgb = RGBTriple.parse(hex: text) {
-                    reportColour(string, rgb: rgb, spelling: text.hasPrefix("#") ? text : "#\(text)")
-                }
+                checkHexValue(value)
             } else if Self.isColourName(label),
                       let integer = value.as(IntegerLiteralExprSyntax.self),
                       let rgb = RGBTriple.parse(integerLiteral: integer.literal.text, requireFullWidth: true) {
                 reportColour(integer, rgb: rgb, spelling: integer.literal.text)
             }
+        }
+    }
+
+    /// The value of a `hex:`-style argument: an integer or a string literal naming a colour.
+    private func checkHexValue(_ value: ExprSyntax) {
+        if let integer = value.as(IntegerLiteralExprSyntax.self),
+           let rgb = RGBTriple.parse(integerLiteral: integer.literal.text, requireFullWidth: false) {
+            reportColour(integer, rgb: rgb, spelling: integer.literal.text)
+        } else if let string = value.as(StringLiteralExprSyntax.self),
+                  let text = Self.plainText(of: string),
+                  let rgb = RGBTriple.parse(hex: text) {
+            reportColour(string, rgb: rgb, spelling: text.hasPrefix("#") ? text : "#\(text)")
         }
     }
 

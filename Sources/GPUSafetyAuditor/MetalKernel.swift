@@ -120,24 +120,24 @@ extension StringProtocol {
         guard !identifier.isEmpty else { return false }
         var searchStart = startIndex
         while let found = range(of: identifier, range: searchStart..<endIndex) {
-            let beforeOK: Bool
-            if found.lowerBound == startIndex {
-                beforeOK = true
-            } else {
-                let prev = self[index(before: found.lowerBound)]
-                beforeOK = !(prev.isLetter || prev.isNumber || prev == "_")
-            }
-            let afterOK: Bool
-            if found.upperBound == endIndex {
-                afterOK = true
-            } else {
-                let next = self[found.upperBound]
-                afterOK = !(next.isLetter || next.isNumber || next == "_")
-            }
-            if beforeOK && afterOK { return true }
+            if isWholeWord(found) { return true }
             guard found.upperBound < endIndex else { return false }
             searchStart = index(after: found.lowerBound)
         }
         return false
     }
+
+    /// Whether neither neighbour of `found` continues an identifier.
+    private func isWholeWord(_ found: Range<Index>) -> Bool {
+        let beforeOK = found.lowerBound == startIndex
+            || !continuesIdentifier(self[index(before: found.lowerBound)])
+        let afterOK = found.upperBound == endIndex
+            || !continuesIdentifier(self[found.upperBound])
+        return beforeOK && afterOK
+    }
+}
+
+/// Whether `character` can be part of an identifier.
+private func continuesIdentifier(_ character: Character) -> Bool {
+    character.isLetter || character.isNumber || character == "_"
 }

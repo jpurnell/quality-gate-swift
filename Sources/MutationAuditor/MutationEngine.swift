@@ -66,20 +66,7 @@ public struct MutationEngine: Sendable {
         report.filesInScope = request.files.sorted()
         guard !request.files.isEmpty else { return report }
 
-        let claim: OwnerRecord.Claim
-        do {
-            claim = try OwnerRecord.claim(root: root)
-        } catch {
-            return refuse(report, reason: "the mutation work directory could not be claimed: \(error.localizedDescription)")
-        }
-        switch claim {
-        case .held(let pid):
-            return refuse(report, reason: "another mutation run (pid \(pid)) is using .build/\(GateArtifacts.mutation)")
-        case .tookOverStale(let pid, let started):
-            report.notes.append("a record left by a run that is no longer alive (pid \(pid), started \(started)) was taken over; its clone is re-synced, not trusted")
-        case .acquired:
-            break
-        }
+        if let refusal = claimWorkDirectory(&report) { return refusal }
         defer { OwnerRecord.release(root: root) }
 
         let treeFiles = SourceTree.files(root: root, shell: shell)
@@ -98,82 +85,156 @@ public struct MutationEngine: Sendable {
 
         var history = DurationHistory.load(from: historyPath)
         var store = ResultStore.load(from: storePath)
-        let deadline = request.maxMinutes.map { clock() + $0 * 60 }
+        let context = RunContext(
+            request: request, targets: targets, clone: clone, toolchain: toolchain,
+            deadline: request.maxMinutes.map { clock() + $0 * 60 })
 
+        let groups = groupByTarget(request.files, targets: targets, report: &report)
+        for (target, files) in groups.sorted(by: { $0.key < $1.key }) {
+            runTarget(target, files: files, context: context, history: &history, store: &store, report: &report)
+        }
+
+        report.results.sort { ($0.mutant.file, $0.mutant.utf8Offset, $0.mutant.op.rawValue) < ($1.mutant.file, $1.mutant.utf8Offset, $1.mutant.op.rawValue) }
+        save(history: history, store: store, report: &report)
+        let digestAfter = SourceTree.digest(root: root, files: SourceTree.files(root: root, shell: shell))
+        if digestAfter != digestBefore {
+            report.notes.append("the working tree changed while the run was going (this run never writes it); results describe the tree as it was at the start")
+        }
+        write(report)
+        return report
+    }
+
+    // MARK: Run phases
+
+    /// What every target of one run shares.
+    private struct RunContext {
+        let request: MutationRequest
+        let targets: PackageTargets
+        let clone: ScratchClone
+        let toolchain: String
+        let deadline: Double?
+    }
+
+    /// Claims the work directory, or returns the refusal to report when it cannot be claimed.
+    private func claimWorkDirectory(_ report: inout MutationReport) -> MutationReport? {
+        let claim: OwnerRecord.Claim
+        do {
+            claim = try OwnerRecord.claim(root: root)
+        } catch {
+            return refuse(report, reason: "the mutation work directory could not be claimed: \(error.localizedDescription)")
+        }
+        switch claim {
+        case .held(let pid):
+            return refuse(report, reason: "another mutation run (pid \(pid)) is using .build/\(GateArtifacts.mutation)")
+        case .tookOverStale(let pid, let started):
+            report.notes.append("a record left by a run that is no longer alive (pid \(pid), started \(started)) was taken over; its clone is re-synced, not trusted")
+        case .acquired:
+            break
+        }
+        return nil
+    }
+
+    /// The requested files by owning target; a file no target contains is reported as not analyzed.
+    private func groupByTarget(
+        _ files: [String], targets: PackageTargets, report: inout MutationReport
+    ) -> [String: [String]] {
         var groups: [String: [String]] = [:]
-        for file in request.files {
+        for file in files {
             guard let owner = targets.owner(of: file) else {
                 report.notAnalyzed.append(NotAnalyzed(path: file, reason: "no target of the package contains this file"))
                 continue
             }
             groups[owner.name, default: []].append(file)
         }
+        return groups
+    }
 
-        for (target, files) in groups.sorted(by: { $0.key < $1.key }) {
-            if let deadline, clock() >= deadline {
-                report.complete = false
-                report.incompleteReason = "maxMinutes reached before \(target) was started"
-                report.notAnalyzed += files.map { NotAnalyzed(path: $0, reason: "maxMinutes reached before this file's target was started") }
-                continue
-            }
-            let tests = targets.testTargets(for: target)
-            let enumerated = files.sorted().map { file in
-                (file, MutantEnumerator.enumerate(source: clone.read(file) ?? "", file: file))
-            }
+    private func isPastDeadline(_ context: RunContext) -> Bool {
+        guard let deadline = context.deadline else { return false }
+        return clock() >= deadline
+    }
+
+    /// Enumerates, baselines and runs the mutants of one target's files.
+    private func runTarget(
+        _ target: String, files: [String], context: RunContext,
+        history: inout DurationHistory, store: inout ResultStore, report: inout MutationReport
+    ) {
+        if isPastDeadline(context) {
+            report.complete = false
+            report.incompleteReason = "maxMinutes reached before \(target) was started"
+            report.notAnalyzed += files.map { NotAnalyzed(path: $0, reason: "maxMinutes reached before this file's target was started") }
+            return
+        }
+        let clone = context.clone
+        let tests = context.targets.testTargets(for: target)
+        let enumerated = files.sorted().map { file in
+            (file, MutantEnumerator.enumerate(source: clone.read(file) ?? "", file: file))
+        }
+        for (_, found) in enumerated {
+            report.skippedByRule.merge(found.skipped, uniquingKeysWith: +)
+        }
+        guard !tests.isEmpty else {
             for (_, found) in enumerated {
-                report.skippedByRule.merge(found.skipped, uniquingKeysWith: +)
+                report.results += found.mutants.map { MutantResult(mutant: $0, outcome: .uncovered, seconds: 0, tests: [], reused: false) }
             }
-            guard !tests.isEmpty else {
-                for (_, found) in enumerated {
-                    report.results += found.mutants.map { MutantResult(mutant: $0, outcome: .uncovered, seconds: 0, tests: [], reused: false) }
-                }
-                report.notes.append("\(target): no test target depends on it, so every line is uncovered")
-                continue
+            report.notes.append("\(target): no test target depends on it, so every line is uncovered")
+            return
+        }
+        let baseline = runBaseline(target: target, tests: tests, files: files, clone: clone)
+        guard case .ready(let record, let coverage) = baseline else {
+            if case .failed(let reason) = baseline {
+                report.notAnalyzed += files.map { NotAnalyzed(path: $0, reason: reason) }
             }
-            let baseline = runBaseline(target: target, tests: tests, files: files, clone: clone)
-            guard case .ready(let record, let coverage) = baseline else {
-                if case .failed(let reason) = baseline {
-                    report.notAnalyzed += files.map { NotAnalyzed(path: $0, reason: reason) }
-                }
-                continue
-            }
-            report.baselines.append(record)
-            let firstMutantLimit = max(2 * record.seconds, 300)
-            let testsKey = testsDigest(tests: tests, targets: targets, clone: clone)
+            return
+        }
+        report.baselines.append(record)
+        let firstMutantLimit = max(2 * record.seconds, 300)
+        let testsKey = testsDigest(tests: tests, targets: context.targets, clone: clone)
 
-            var pending: [(Mutant, String)] = []
-            for (file, found) in enumerated {
-                let source = clone.read(file) ?? ""
-                let key = ResultStore.key(fileDigest: SourceTree.contentDigest(Data(source.utf8)), testsDigest: testsKey,
-                                          toolchain: toolchain)
-                for mutant in found.mutants {
-                    if !coverage.isCovered(file: file, line: mutant.line) {
-                        report.results.append(MutantResult(mutant: mutant, outcome: .uncovered, seconds: 0, tests: tests, reused: false))
-                    } else if let stored = store.lookup(key: key, mutant: mutant.id) {
-                        report.results.append(MutantResult(mutant: mutant, outcome: stored, seconds: 0, tests: tests, reused: true))
-                    } else {
-                        pending.append((mutant, key))
-                    }
-                }
+        var pending = partition(
+            enumerated, coverage: coverage, tests: tests, testsKey: testsKey, context: context,
+            store: store, report: &report)
+        pending = select(pending, request: context.request, history: history, report: &report)
+        report.estimatedSeconds = history.budget(mutants: pending.count).map { ($0 * 10).rounded() / 10 }
+
+        for (index, (mutant, key)) in pending.enumerated() {
+            if isPastDeadline(context) {
+                report.complete = false
+                report.incompleteReason = "maxMinutes reached with \(pending.count - index) mutants of \(target) not run"
+                break
             }
+            let result = runMutant(mutant, tests: tests, clone: clone, history: &history, firstMutantLimit: firstMutantLimit)
+            store.record(key: key, mutant: mutant.id, outcome: result.outcome)
+            report.results.append(result)
+            report.timeoutSeconds = history.timeout(firstMutantLimit: firstMutantLimit)
+        }
+    }
 
-            pending = select(pending, request: request, history: history, report: &report)
-            report.estimatedSeconds = history.budget(mutants: pending.count).map { ($0 * 10).rounded() / 10 }
-
-            for (index, (mutant, key)) in pending.enumerated() {
-                if let deadline, clock() >= deadline {
-                    report.complete = false
-                    report.incompleteReason = "maxMinutes reached with \(pending.count - index) mutants of \(target) not run"
-                    break
+    /// Records the uncovered and previously-decided mutants, and returns the rest, each with its result-store key.
+    private func partition(
+        _ enumerated: [(String, MutantEnumeration)], coverage: CoverageMap, tests: [String], testsKey: String,
+        context: RunContext, store: ResultStore, report: inout MutationReport
+    ) -> [(Mutant, String)] {
+        var pending: [(Mutant, String)] = []
+        for (file, found) in enumerated {
+            let source = context.clone.read(file) ?? ""
+            let key = ResultStore.key(fileDigest: SourceTree.contentDigest(Data(source.utf8)), testsDigest: testsKey,
+                                      toolchain: context.toolchain)
+            for mutant in found.mutants {
+                if !coverage.isCovered(file: file, line: mutant.line) {
+                    report.results.append(MutantResult(mutant: mutant, outcome: .uncovered, seconds: 0, tests: tests, reused: false))
+                } else if let stored = store.lookup(key: key, mutant: mutant.id) {
+                    report.results.append(MutantResult(mutant: mutant, outcome: stored, seconds: 0, tests: tests, reused: true))
+                } else {
+                    pending.append((mutant, key))
                 }
-                let result = runMutant(mutant, tests: tests, clone: clone, history: &history, firstMutantLimit: firstMutantLimit)
-                store.record(key: key, mutant: mutant.id, outcome: result.outcome)
-                report.results.append(result)
-                report.timeoutSeconds = history.timeout(firstMutantLimit: firstMutantLimit)
             }
         }
+        return pending
+    }
 
-        report.results.sort { ($0.mutant.file, $0.mutant.utf8Offset, $0.mutant.op.rawValue) < ($1.mutant.file, $1.mutant.utf8Offset, $1.mutant.op.rawValue) }
+    /// Saves the duration history and result store, noting a failure in the report.
+    private func save(history: DurationHistory, store: ResultStore, report: inout MutationReport) {
         do {
             try history.save(to: historyPath)
             try store.save(to: storePath)
@@ -181,12 +242,6 @@ public struct MutationEngine: Sendable {
             Self.logger.error("mutation history or result store not saved: \(error.localizedDescription, privacy: .public)")
             report.notes.append("the duration history or result store could not be saved: \(error.localizedDescription)")
         }
-        let digestAfter = SourceTree.digest(root: root, files: SourceTree.files(root: root, shell: shell))
-        if digestAfter != digestBefore {
-            report.notes.append("the working tree changed while the run was going (this run never writes it); results describe the tree as it was at the start")
-        }
-        write(report)
-        return report
     }
 
     // MARK: Baseline

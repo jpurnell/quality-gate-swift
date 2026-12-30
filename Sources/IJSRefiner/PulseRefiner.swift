@@ -84,16 +84,7 @@ public actor PulseRefiner {
 
         let windowCorpusSnapshots = buildSnapshots(from: allWindowMetadata, scope: "corpus")
 
-        var allAnomalies: [StatisticalAnomaly] = []
-        for (projectID, windowSnaps) in projectSnapshots {
-            if let trends = projectTrends[projectID] {
-                let anomalies = detectAnomalies(
-                    windowSnapshots: windowSnaps,
-                    baselineTrends: trends
-                )
-                allAnomalies.append(contentsOf: anomalies)
-            }
-        }
+        var allAnomalies = projectAnomalies(projectSnapshots: projectSnapshots, projectTrends: projectTrends)
         let corpusAnomalies = detectAnomalies(
             windowSnapshots: windowCorpusSnapshots,
             baselineTrends: corpusTrends
@@ -110,15 +101,7 @@ public actor PulseRefiner {
         var allComplexityReports: [ComplexityReport] = []
         var projectComplexityReports: [String: [ComplexityReport]] = [:]
         for corpus in corpusPaths {
-            let reports: [ComplexityReport]
-            do {
-                reports = try await writer.readComplexityReports(
-                    from: corpus, startDate: lookbackStart, endDate: windowEnd
-                )
-            } catch {
-                Self.logger.warning("Failed to read complexity reports for \(corpus.projectID, privacy: .public): \(error.localizedDescription, privacy: .public)")
-                reports = []
-            }
+            let reports = await complexityReports(for: corpus, startDate: lookbackStart, endDate: windowEnd)
             allComplexityReports.append(contentsOf: reports)
             if !reports.isEmpty {
                 projectComplexityReports[corpus.projectID] = reports
@@ -132,39 +115,13 @@ public actor PulseRefiner {
         clusters.append(contentsOf: complexityClusters)
         clusters.sort { $0.occurrenceCount > $1.occurrenceCount }
 
-        let complexityTrends: [ComplexityTrend]?
-        if allComplexityReports.isEmpty {
-            complexityTrends = nil
-        } else {
-            let windowReports = allComplexityReports.filter { $0.timestamp >= windowStart }
-            let baselineReports = allComplexityReports.filter { $0.timestamp < windowStart }
-            let scope = corpusPaths.count == 1 ? corpusPaths[0].projectID : "corpus"
-            var trends = buildComplexityTrends(
-                windowReports: windowReports,
-                baselineReports: baselineReports,
-                scope: scope
-            )
-
-            let crossProjectPatterns = detectCrossProjectPatterns(
-                projectReports: projectComplexityReports
-            )
-            if !crossProjectPatterns.isEmpty, var enriched = trends {
-                for i in enriched.indices {
-                    enriched[i] = ComplexityTrend(
-                        metricName: enriched[i].metricName,
-                        trend: enriched[i].trend,
-                        topDriftingModules: enriched[i].topDriftingModules,
-                        emergingPatterns: enriched[i].emergingPatterns + crossProjectPatterns.filter {
-                            !enriched[i].emergingPatterns.contains($0)
-                        },
-                        resolvedPatterns: enriched[i].resolvedPatterns
-                    )
-                }
-                trends = enriched
-            }
-
-            complexityTrends = trends
-        }
+        let complexityTrends = allComplexityReports.isEmpty
+            ? nil
+            : complexityTrends(
+                reports: allComplexityReports,
+                projectReports: projectComplexityReports,
+                windowStart: windowStart,
+                scope: corpusPaths.count == 1 ? corpusPaths[0].projectID : "corpus")
 
         // Build per-project metadata dict for weighted scoring, filtering out
         // partial runs and deduplicating to one run per calendar day
@@ -231,6 +188,68 @@ public actor PulseRefiner {
             groupSnapshots: groupSnaps.isEmpty ? nil : groupSnaps,
             currentSnapshot: result.currentSnapshot
         )
+    }
+
+    /// Each project's window anomalies against its own baseline trends.
+    private func projectAnomalies(
+        projectSnapshots: [String: [DailySnapshot]],
+        projectTrends: [String: [TrendAnalysis]]
+    ) -> [StatisticalAnomaly] {
+        var allAnomalies: [StatisticalAnomaly] = []
+        for (projectID, windowSnaps) in projectSnapshots {
+            guard let trends = projectTrends[projectID] else { continue }
+            let anomalies = detectAnomalies(
+                windowSnapshots: windowSnaps,
+                baselineTrends: trends
+            )
+            allAnomalies.append(contentsOf: anomalies)
+        }
+        return allAnomalies
+    }
+
+    /// One project's complexity reports over the lookback, or none (logged) when they cannot be read.
+    private func complexityReports(for corpus: CorpusPath, startDate: Date, endDate: Date) async -> [ComplexityReport] {
+        do {
+            return try await writer.readComplexityReports(
+                from: corpus, startDate: startDate, endDate: endDate
+            )
+        } catch {
+            Self.logger.warning("Failed to read complexity reports for \(corpus.projectID, privacy: .public): \(error.localizedDescription, privacy: .public)")
+            return []
+        }
+    }
+
+    /// Complexity trends for the window against its baseline, each enriched with the
+    /// patterns emerging across projects.
+    private func complexityTrends(
+        reports allComplexityReports: [ComplexityReport],
+        projectReports projectComplexityReports: [String: [ComplexityReport]],
+        windowStart: Date,
+        scope: String
+    ) -> [ComplexityTrend]? {
+        let windowReports = allComplexityReports.filter { $0.timestamp >= windowStart }
+        let baselineReports = allComplexityReports.filter { $0.timestamp < windowStart }
+        let trends = buildComplexityTrends(
+            windowReports: windowReports,
+            baselineReports: baselineReports,
+            scope: scope
+        )
+
+        let crossProjectPatterns = detectCrossProjectPatterns(
+            projectReports: projectComplexityReports
+        )
+        guard !crossProjectPatterns.isEmpty, let trends else { return trends }
+        return trends.map { trend in
+            ComplexityTrend(
+                metricName: trend.metricName,
+                trend: trend.trend,
+                topDriftingModules: trend.topDriftingModules,
+                emergingPatterns: trend.emergingPatterns + crossProjectPatterns.filter {
+                    !trend.emergingPatterns.contains($0)
+                },
+                resolvedPatterns: trend.resolvedPatterns
+            )
+        }
     }
 
     /// Builds DailySnapshots from metadata, grouped by date and scope.
@@ -330,46 +349,57 @@ public actor PulseRefiner {
         for trend in baselineTrends {
             guard trend.standardDeviation > 0,
                   let extractor = metricExtractors[trend.metric] else { continue }
+            let isPositiveMetric = positiveMetrics.contains(trend.metric)
 
             for snapshot in windowSnapshots {
-                let observed = extractor(snapshot)
-                let z = BusinessMath.standardize(x: observed, mean: trend.mean, stdev: trend.standardDeviation)
-                let absZ = abs(z)
-
-                guard absZ >= threshold else { continue }
-
-                let severity: CorpusKit.AnomalySeverity
-                if absZ >= 3.0 {
-                    severity = .extreme
-                } else if absZ >= 1.96 {
-                    severity = .significant
-                } else {
-                    severity = .notable
+                if let anomaly = Self.anomaly(
+                    in: snapshot, against: trend, observed: extractor(snapshot),
+                    threshold: threshold, isPositiveMetric: isPositiveMetric) {
+                    anomalies.append(anomaly)
                 }
-
-                let isPositiveMetric = positiveMetrics.contains(trend.metric)
-                let direction: AnomalyDirection
-                if isPositiveMetric {
-                    direction = z > 0 ? .positive : .negative
-                } else {
-                    direction = z > 0 ? .negative : .positive
-                }
-
-                anomalies.append(StatisticalAnomaly(
-                    metric: trend.metric,
-                    observedValue: observed,
-                    expectedValue: trend.mean,
-                    zScore: z,
-                    severity: severity,
-                    date: snapshot.date,
-                    scope: snapshot.scope,
-                    direction: direction,
-                    baselineValidity: trend.validity
-                ))
             }
         }
 
         return anomalies
+    }
+
+    /// The anomaly `observed` represents against `trend`, or `nil` when its |z| is under `threshold`.
+    private static func anomaly(
+        in snapshot: DailySnapshot, against trend: TrendAnalysis, observed: Double,
+        threshold: Double, isPositiveMetric: Bool
+    ) -> StatisticalAnomaly? {
+        let z = BusinessMath.standardize(x: observed, mean: trend.mean, stdev: trend.standardDeviation)
+        let absZ = abs(z)
+
+        guard absZ >= threshold else { return nil }
+
+        let severity: CorpusKit.AnomalySeverity
+        if absZ >= 3.0 {
+            severity = .extreme
+        } else if absZ >= 1.96 {
+            severity = .significant
+        } else {
+            severity = .notable
+        }
+
+        let direction: AnomalyDirection
+        if isPositiveMetric {
+            direction = z > 0 ? .positive : .negative
+        } else {
+            direction = z > 0 ? .negative : .positive
+        }
+
+        return StatisticalAnomaly(
+            metric: trend.metric,
+            observedValue: observed,
+            expectedValue: trend.mean,
+            zScore: z,
+            severity: severity,
+            date: snapshot.date,
+            scope: snapshot.scope,
+            direction: direction,
+            baselineValidity: trend.validity
+        )
     }
 
     /// Detects violation clusters and marks recurring patterns.
@@ -378,37 +408,7 @@ public actor PulseRefiner {
         calibrations: [JudgmentCalibration],
         previousClusters: [ViolationCluster]
     ) -> [ViolationCluster] {
-        var ruleOccurrences: [String: Int] = [:]
-        var ruleProjects: [String: Set<String>] = [:]
-
-        for meta in metadata {
-            // The auditor's own output is not evidence about the code it audits. A
-            // `consistency-finding.*` diagnostic reports *on* violations; it is not a
-            // violation of anything, which is the coverage-note category error one level up.
-            //
-            // It stayed hidden while counting required a failed checker, because `consistency`
-            // reports `passed` or `warning` and never `failed`. The moment warnings from
-            // passing checkers began counting, it accumulated 322 occurrences in one pulse —
-            // and it inflates monotonically, since every run's telemetry carries the finding
-            // and nothing can ever drive it down.
-            for result in meta.results where result.checkerId != Self.auditorCheckerId {
-                // Severity is the only test, in both directions.
-                //
-                // A failing checker's notes are not violations: counting them gave
-                // `doc-code.coverage` a cluster of 1,903 from a diagnostic that is `note` in
-                // all 12,844 recorded occurrences and is emitted when the checker *succeeds*,
-                // so no repository could drive it to zero.
-                //
-                // And a passing checker's warnings *are* violations: `doc-lint` passes while
-                // emitting them, and a `status == .failed` filter dropped them with the whole
-                // checker — so a rule could be violated every run for weeks and never cluster.
-                for diagnostic in result.diagnostics where diagnostic.isViolation {
-                    guard let ruleId = diagnostic.ruleId else { continue }
-                    ruleOccurrences[ruleId, default: 0] += 1
-                    ruleProjects[ruleId, default: []].insert(meta.projectID)
-                }
-            }
-        }
+        let (ruleOccurrences, ruleProjects) = Self.countViolations(in: metadata)
 
         let previousByRule = Dictionary(
             uniqueKeysWithValues: previousClusters.map { ($0.ruleId, $0) }
@@ -449,6 +449,45 @@ public actor PulseRefiner {
 
     // MARK: - Private Helpers
 
+    /// How often each rule was violated across `metadata`, and in which projects.
+    private static func countViolations(
+        in metadata: [CheckResultMetadata]
+    ) -> (occurrences: [String: Int], projects: [String: Set<String>]) {
+        var ruleOccurrences: [String: Int] = [:]
+        var ruleProjects: [String: Set<String>] = [:]
+
+        for meta in metadata {
+            // The auditor's own output is not evidence about the code it audits. A
+            // `consistency-finding.*` diagnostic reports *on* violations; it is not a
+            // violation of anything, which is the coverage-note category error one level up.
+            //
+            // It stayed hidden while counting required a failed checker, because `consistency`
+            // reports `passed` or `warning` and never `failed`. The moment warnings from
+            // passing checkers began counting, it accumulated 322 occurrences in one pulse —
+            // and it inflates monotonically, since every run's telemetry carries the finding
+            // and nothing can ever drive it down.
+            for result in meta.results where result.checkerId != Self.auditorCheckerId {
+                // Severity is the only test, in both directions.
+                //
+                // A failing checker's notes are not violations: counting them gave
+                // `doc-code.coverage` a cluster of 1,903 from a diagnostic that is `note` in
+                // all 12,844 recorded occurrences and is emitted when the checker *succeeds*,
+                // so no repository could drive it to zero.
+                //
+                // And a passing checker's warnings *are* violations: `doc-lint` passes while
+                // emitting them, and a `status == .failed` filter dropped them with the whole
+                // checker — so a rule could be violated every run for weeks and never cluster.
+                for diagnostic in result.diagnostics where diagnostic.isViolation {
+                    guard let ruleId = diagnostic.ruleId else { continue }
+                    ruleOccurrences[ruleId, default: 0] += 1
+                    ruleProjects[ruleId, default: []].insert(meta.projectID)
+                }
+            }
+        }
+        return (ruleOccurrences, ruleProjects)
+    }
+
+
     private func buildStatistics(
         windowMetadata: [CheckResultMetadata],
         calibrations: [JudgmentCalibration],
@@ -469,27 +508,8 @@ public actor PulseRefiner {
         // Count overrides from the latest run per project only.
         // Overrides are point-in-time annotations — accumulating across
         // all runs inflates the count when line numbers shift between commits.
-        var latestByProject: [String: CheckResultMetadata] = [:]
-        for meta in windowMetadata {
-            if let existing = latestByProject[meta.projectID] {
-                if meta.timestamp > existing.timestamp {
-                    latestByProject[meta.projectID] = meta
-                }
-            } else {
-                latestByProject[meta.projectID] = meta
-            }
-        }
-        var uniqueOverrideKeys: Set<String> = []
-        var overridesByRiskTier: [RiskTier: Int] = [:]
-        for meta in latestByProject.values {
-            for override in meta.overrides {
-                let key = "\(override.diagnosticOverride.ruleId):\(override.diagnosticOverride.filePath ?? ""):\(override.diagnosticOverride.lineNumber ?? 0)"
-                if uniqueOverrideKeys.insert(key).inserted {
-                    overridesByRiskTier[override.riskTier, default: 0] += 1
-                }
-            }
-        }
-        let totalOverrides = uniqueOverrideKeys.count
+        let latestByProject = Self.latestRunPerProject(windowMetadata)
+        let (totalOverrides, overridesByRiskTier) = Self.uniqueOverrides(in: latestByProject)
 
         var failuresByChecker: [String: Int] = [:]
         for meta in windowMetadata {
@@ -510,28 +530,7 @@ public actor PulseRefiner {
             ? nil
             : consistencyScores.reduce(0, +) / Double(consistencyScores.count)
 
-        var snapshotFailingCheckers: [String: Int] = [:]
-        let projectStatuses: [CurrentSnapshot.ProjectStatus] = latestByProject.values.map { meta in
-            let failed = meta.results.filter { $0.status == .failed }.map(\.checkerId)
-            for checker in failed {
-                snapshotFailingCheckers[checker, default: 0] += 1
-            }
-            let allPassed = meta.results.allSatisfy { $0.status.isPassing }
-            return CurrentSnapshot.ProjectStatus(
-                projectID: meta.projectID,
-                allPassed: allPassed,
-                failedCheckers: failed,
-                lastRunDate: meta.timestamp,
-                overrideCount: meta.overrides.count
-            )
-        }.sorted { $0.projectID < $1.projectID }
-
-        let snapshot = CurrentSnapshot(
-            projects: projectStatuses,
-            totalOverrides: totalOverrides,
-            totalComplianceCount: latestByProject.values.reduce(0) { $0 + $1.complianceCount },
-            failingCheckers: snapshotFailingCheckers
-        )
+        let snapshot = Self.currentSnapshot(latestByProject: latestByProject, totalOverrides: totalOverrides)
 
         let statistics = PulseStatistics(
             totalGateRuns: totalGateRuns,
@@ -555,6 +554,66 @@ public actor PulseRefiner {
         )
 
         return (statistics: statistics, currentSnapshot: snapshot)
+    }
+
+    /// The newest run of each project in `windowMetadata`.
+    private static func latestRunPerProject(_ windowMetadata: [CheckResultMetadata]) -> [String: CheckResultMetadata] {
+        var latestByProject: [String: CheckResultMetadata] = [:]
+        for meta in windowMetadata {
+            if let existing = latestByProject[meta.projectID] {
+                if meta.timestamp > existing.timestamp {
+                    latestByProject[meta.projectID] = meta
+                }
+            } else {
+                latestByProject[meta.projectID] = meta
+            }
+        }
+        return latestByProject
+    }
+
+    /// Distinct overrides (by rule, file and line) across the latest runs, and their count per risk tier.
+    private static func uniqueOverrides(
+        in latestByProject: [String: CheckResultMetadata]
+    ) -> (total: Int, byRiskTier: [RiskTier: Int]) {
+        var uniqueOverrideKeys: Set<String> = []
+        var overridesByRiskTier: [RiskTier: Int] = [:]
+        for meta in latestByProject.values {
+            for override in meta.overrides {
+                let key = "\(override.diagnosticOverride.ruleId):\(override.diagnosticOverride.filePath ?? ""):\(override.diagnosticOverride.lineNumber ?? 0)"
+                if uniqueOverrideKeys.insert(key).inserted {
+                    overridesByRiskTier[override.riskTier, default: 0] += 1
+                }
+            }
+        }
+        return (uniqueOverrideKeys.count, overridesByRiskTier)
+    }
+
+    /// The present state: each project's latest run, and how many projects each checker is failing in.
+    private static func currentSnapshot(
+        latestByProject: [String: CheckResultMetadata], totalOverrides: Int
+    ) -> CurrentSnapshot {
+        var snapshotFailingCheckers: [String: Int] = [:]
+        let projectStatuses: [CurrentSnapshot.ProjectStatus] = latestByProject.values.map { meta in
+            let failed = meta.results.filter { $0.status == .failed }.map(\.checkerId)
+            for checker in failed {
+                snapshotFailingCheckers[checker, default: 0] += 1
+            }
+            let allPassed = meta.results.allSatisfy { $0.status.isPassing }
+            return CurrentSnapshot.ProjectStatus(
+                projectID: meta.projectID,
+                allPassed: allPassed,
+                failedCheckers: failed,
+                lastRunDate: meta.timestamp,
+                overrideCount: meta.overrides.count
+            )
+        }.sorted { $0.projectID < $1.projectID }
+
+        return CurrentSnapshot(
+            projects: projectStatuses,
+            totalOverrides: totalOverrides,
+            totalComplianceCount: latestByProject.values.reduce(0) { $0 + $1.complianceCount },
+            failingCheckers: snapshotFailingCheckers
+        )
     }
 
     private func isoWeekLabel(for date: Date) -> String {

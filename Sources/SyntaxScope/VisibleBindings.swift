@@ -37,25 +37,9 @@ private func bindings(contributedBy parent: Syntax, toChild child: Syntax) -> [S
     if let list = parent.as(CodeBlockItemListSyntax.self) {
         return earlierBindings(in: list, before: child)
     }
-    if let ifExpr = parent.as(IfExprSyntax.self) {
-        return ifExpr.body.id == child.id ? boundNames(in: ifExpr.conditions) : []
-    }
-    if let whileStmt = parent.as(WhileStmtSyntax.self) {
-        return whileStmt.body.id == child.id ? boundNames(in: whileStmt.conditions) : []
-    }
-    if let forStmt = parent.as(ForStmtSyntax.self) {
-        return forStmt.body.id == child.id ? bindingNames(inMatching: forStmt.pattern) : []
-    }
-    if let catchClause = parent.as(CatchClauseSyntax.self) {
-        guard catchClause.body.id == child.id else { return [] }
-        return boundNames(of: catchClause)
-    }
-    if let switchCase = parent.as(SwitchCaseSyntax.self) {
-        guard switchCase.statements.id == child.id else { return [] }
-        return boundNames(of: switchCase)
-    }
-    if let closure = parent.as(ClosureExprSyntax.self) {
-        return closure.statements.id == child.id ? boundNames(of: closure) : []
+    // A conditional, loop, `catch`, `case` or closure binds names only for its own body.
+    if let scope = scopedBody(of: parent) {
+        return scope.body == child.id ? scope.names() : []
     }
     if let function = parent.as(FunctionDeclSyntax.self) {
         return boundNames(in: function.signature.parameterClause.parameters)
@@ -70,6 +54,29 @@ private func bindings(contributedBy parent: Syntax, toChild child: Syntax) -> [S
         return boundNames(of: accessor)
     }
     return []
+}
+
+/// For a construct that binds names for its body only: that body, and the names it binds.
+private func scopedBody(of parent: Syntax) -> (body: SyntaxIdentifier, names: () -> [String])? {
+    if let ifExpr = parent.as(IfExprSyntax.self) {
+        return (ifExpr.body.id, { boundNames(in: ifExpr.conditions) })
+    }
+    if let whileStmt = parent.as(WhileStmtSyntax.self) {
+        return (whileStmt.body.id, { boundNames(in: whileStmt.conditions) })
+    }
+    if let forStmt = parent.as(ForStmtSyntax.self) {
+        return (forStmt.body.id, { bindingNames(inMatching: forStmt.pattern) })
+    }
+    if let catchClause = parent.as(CatchClauseSyntax.self) {
+        return (catchClause.body.id, { boundNames(of: catchClause) })
+    }
+    if let switchCase = parent.as(SwitchCaseSyntax.self) {
+        return (switchCase.statements.id, { boundNames(of: switchCase) })
+    }
+    if let closure = parent.as(ClosureExprSyntax.self) {
+        return (closure.statements.id, { boundNames(of: closure) })
+    }
+    return nil
 }
 
 /// The `let` / `var` and `guard` bindings of the statements that end before `child`.

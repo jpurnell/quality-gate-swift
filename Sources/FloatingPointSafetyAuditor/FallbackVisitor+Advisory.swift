@@ -309,23 +309,7 @@ extension FallbackVisitor {
             return
         }
 
-        var decided: Subject?
-        for condition in node.conditions {
-            guard case .expression(let expr) = condition.condition else { continue }
-            for comparison in orderedComparisons(in: expr) {
-                // Against zero only. `guard x >= lower, x <= upper` states a
-                // domain, and outside its domain a density *is* zero.
-                guard Self.standsForZero(comparison.lhs) || Self.standsForZero(comparison.rhs) else {
-                    continue
-                }
-                if let subject = comparedSubject(comparison.lhs, comparison.rhs) {
-                    decided = subject
-                    break
-                }
-            }
-            if decided != nil { break }
-        }
-        guard let subject = decided else { return }
+        guard let subject = decidingSubject(of: node) else { return }
         guardsExamined += 1
 
         let offset = node.positionAfterSkippingLeadingTrivia.utf8Offset
@@ -336,29 +320,7 @@ extension FallbackVisitor {
         }
 
         let location = node.startLocation(converter: converter)
-        if let reason = Self.justification(above: node.leadingTrivia) {
-            if reason.isEmpty {
-                diagnostics.append(Diagnostic(
-                    severity: .warning,
-                    message: """
-                    '\(Self.justificationMarker)' with no reason after it. A justification is a \
-                    claim that the fallback was considered, and an empty one claims that without \
-                    saying what was concluded.
-                    """,
-                    filePath: filePath,
-                    lineNumber: location.line - 1,
-                    columnNumber: 1,
-                    ruleId: FallbackRuleID.justificationEmpty,
-                    suggestedFix: "Say why '\(claim.display)' is the right answer here, or remove the marker."
-                ))
-            } else {
-                overrides.append(.inlineMarker(
-                    form: Self.justificationMarker, ruleId: FallbackRuleID.guardReturnsAValue,
-                    filePath: filePath, findingLine: location.line, markerLine: location.line - 1,
-                    comment: reason))
-                return
-            }
-        }
+        if recordJustification(above: node, claim: claim, line: location.line) { return }
 
         diagnostics.append(Diagnostic(
             severity: .note,
@@ -379,5 +341,55 @@ extension FallbackVisitor {
             the decision for the checker alone.
             """
         ))
+    }
+
+    /// The subject of the first comparison against zero in a guard's conditions that
+    /// names one, or `nil`.
+    ///
+    /// Against zero only. `guard x >= lower, x <= upper` states a domain, and outside its
+    /// domain a density *is* zero.
+    private func decidingSubject(of node: GuardStmtSyntax) -> Subject? {
+        for condition in node.conditions {
+            guard case .expression(let expr) = condition.condition else { continue }
+            for comparison in orderedComparisons(in: expr) {
+                guard Self.standsForZero(comparison.lhs) || Self.standsForZero(comparison.rhs) else {
+                    continue
+                }
+                if let subject = comparedSubject(comparison.lhs, comparison.rhs) {
+                    return subject
+                }
+            }
+        }
+        return nil
+    }
+
+    /// Handles a justification marker above the guard: an empty one is reported, a
+    /// reasoned one is recorded as an override.
+    ///
+    /// - Returns: `true` when the marker carries a reason and the finding is settled.
+    private func recordJustification(above node: GuardStmtSyntax, claim: Claim, line: Int) -> Bool {
+        guard let reason = Self.justification(above: node.leadingTrivia) else { return false }
+        if reason.isEmpty {
+            diagnostics.append(Diagnostic(
+                severity: .warning,
+                message: """
+                '\(Self.justificationMarker)' with no reason after it. A justification is a \
+                claim that the fallback was considered, and an empty one claims that without \
+                saying what was concluded.
+                """,
+                filePath: filePath,
+                lineNumber: line - 1,
+                columnNumber: 1,
+                ruleId: FallbackRuleID.justificationEmpty,
+                suggestedFix: "Say why '\(claim.display)' is the right answer here, or remove the marker."
+            ))
+        } else {
+            overrides.append(.inlineMarker(
+                form: Self.justificationMarker, ruleId: FallbackRuleID.guardReturnsAValue,
+                filePath: filePath, findingLine: line, markerLine: line - 1,
+                comment: reason))
+            return true
+        }
+        return false
     }
 }

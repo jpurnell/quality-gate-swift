@@ -61,43 +61,9 @@ extension DocGeneratedAuditor: FixableChecker {
                 continue
             }
 
-            var contents = original
-            var rewritten = 0
-
-            for region in RegionScanner.scan(original).regions {
-                guard let generator = RegionGeneratorRegistry.generator(for: region.id) else {
-                    continue
-                }
-                let generated: String
-                do {
-                    generated = try generator.generate(
-                        projectRoot: projectRoot,
-                        currentBody: region.body,
-                        configuration: configuration)
-                } catch {
-                    // A region nothing can regenerate keeps its bytes. Writing *something*
-                    // here would be inventing content, and the finding is the honest outcome.
-                    // The reason is logged as well as reported: the diagnostic says the region
-                    // was left alone, and the log says which failure left it that way.
-                    Self.fixLogger.notice("Region '\(region.id, privacy: .public)' in \(document.relativePath, privacy: .public) was left unchanged: \(error.localizedDescription, privacy: .public)")
-                    unfixed.append(Diagnostic(
-                        severity: .error,
-                        message: "Region `\(region.id)` could not be regenerated, so it was "
-                            + "left unchanged.",
-                        filePath: document.url.path,
-                        lineNumber: region.openingLine,
-                        ruleId: "doc-generated.region-ungeneratable"))
-                    continue
-                }
-                guard generated != region.body else { continue }
-                guard let updated = RegionFixer.replacingBody(
-                    in: contents, id: region.id, with: generated)
-                else {
-                    continue
-                }
-                contents = updated
-                rewritten += 1
-            }
+            let (contents, rewritten) = regenerateRegions(
+                of: original, in: document, projectRoot: projectRoot, configuration: configuration,
+                unfixed: &unfixed)
 
             guard rewritten > 0, contents != original else { continue }
             do {
@@ -121,6 +87,58 @@ extension DocGeneratedAuditor: FixableChecker {
         }
 
         return FixResult(modifications: modifications, unfixed: unfixed)
+    }
+
+    /// Regenerates every region of `original` that a generator can produce, leaving the rest
+    /// as they are.
+    ///
+    /// - Returns: The rewritten text and how many regions changed. A region that could not
+    ///   be regenerated is appended to `unfixed`.
+    private func regenerateRegions(
+        of original: String,
+        in document: GovernedDocument,
+        projectRoot: URL,
+        configuration: Configuration,
+        unfixed: inout [Diagnostic]
+    ) -> (contents: String, rewritten: Int) {
+        var contents = original
+        var rewritten = 0
+
+        for region in RegionScanner.scan(original).regions {
+            guard let generator = RegionGeneratorRegistry.generator(for: region.id) else {
+                continue
+            }
+            let generated: String
+            do {
+                generated = try generator.generate(
+                    projectRoot: projectRoot,
+                    currentBody: region.body,
+                    configuration: configuration)
+            } catch {
+                // A region nothing can regenerate keeps its bytes. Writing *something*
+                // here would be inventing content, and the finding is the honest outcome.
+                // The reason is logged as well as reported: the diagnostic says the region
+                // was left alone, and the log says which failure left it that way.
+                Self.fixLogger.notice("Region '\(region.id, privacy: .public)' in \(document.relativePath, privacy: .public) was left unchanged: \(error.localizedDescription, privacy: .public)")
+                unfixed.append(Diagnostic(
+                    severity: .error,
+                    message: "Region `\(region.id)` could not be regenerated, so it was "
+                        + "left unchanged.",
+                    filePath: document.url.path,
+                    lineNumber: region.openingLine,
+                    ruleId: "doc-generated.region-ungeneratable"))
+                continue
+            }
+            guard generated != region.body else { continue }
+            guard let updated = RegionFixer.replacingBody(
+                in: contents, id: region.id, with: generated)
+            else {
+                continue
+            }
+            contents = updated
+            rewritten += 1
+        }
+        return (contents, rewritten)
     }
 
     private static let fixLogger = Logger(

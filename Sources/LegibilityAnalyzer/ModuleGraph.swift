@@ -82,64 +82,104 @@ struct ModuleGraph: Sendable, Equatable {
     /// which a newcomer should read them. Members within a component are ordered
     /// by descending fan-in, then by name, for determinism.
     func stronglyConnectedComponents() -> [[String]] {
-        var nextIndex = 0
-        var indexOf: [String: Int] = [:]
-        var lowLink: [String: Int] = [:]
-        var onStack: Set<String> = []
-        var tarjanStack: [String] = []
+        var state = TarjanState()
         var components: [[String]] = []
 
         // Deterministic iteration: sort roots and successors by name.
-        for root in modules.sorted() where indexOf[root] == nil {
+        for root in modules.sorted() where state.indexOf[root] == nil {
             // Each frame tracks a node and how many of its successors it has visited.
-            var work: [(node: String, next: Int)] = [(root, 0)]
+            var work: [TarjanFrame] = [(root, 0)]
 
-            while let frame = work.last {
-                let node = frame.node
-
-                if frame.next == 0 {
-                    indexOf[node] = nextIndex
-                    lowLink[node] = nextIndex
-                    nextIndex += 1
-                    tarjanStack.append(node)
-                    onStack.insert(node)
-                }
-
-                let successors = dependencies(of: node).sorted()
-
-                if frame.next < successors.count {
-                    work[work.count - 1].next += 1
-                    let successor = successors[frame.next]
-                    if indexOf[successor] == nil {
-                        work.append((successor, 0))
-                    } else if onStack.contains(successor) {
-                        let candidate = indexOf[successor] ?? nextIndex
-                        lowLink[node] = min(lowLink[node] ?? nextIndex, candidate)
-                    }
-                    continue
-                }
-
-                // All successors of `node` are visited — settle it.
-                if (lowLink[node] ?? 0) == (indexOf[node] ?? -1) {
-                    var component: [String] = []
-                    while let top = tarjanStack.last {
-                        tarjanStack.removeLast()
-                        onStack.remove(top)
-                        component.append(top)
-                        if top == node { break }
-                    }
+            while !work.isEmpty {
+                if let component = advanceTarjan(&work, state: &state) {
                     components.append(orderedByFanIn(component))
-                }
-
-                work.removeLast()
-                if let parent = work.last {
-                    let child = lowLink[node] ?? nextIndex
-                    lowLink[parent.node] = min(lowLink[parent.node] ?? nextIndex, child)
                 }
             }
         }
 
         return components
+    }
+
+    /// A node on the explicit Tarjan work stack, and how many of its successors it has visited.
+    private typealias TarjanFrame = (node: String, next: Int)
+
+    /// The bookkeeping of one Tarjan pass.
+    private struct TarjanState {
+        var nextIndex = 0
+        var indexOf: [String: Int] = [:]
+        var lowLink: [String: Int] = [:]
+        var onStack: Set<String> = []
+        var tarjanStack: [String] = []
+
+        /// Numbers `node` on first visit and pushes it onto the Tarjan stack.
+        mutating func open(_ node: String) {
+            indexOf[node] = nextIndex
+            lowLink[node] = nextIndex
+            nextIndex += 1
+            tarjanStack.append(node)
+            onStack.insert(node)
+        }
+
+        /// An edge to an already-numbered `successor`: lowers `node`'s low-link if the
+        /// successor is still on the stack (a back edge into the current component).
+        mutating func relax(_ node: String, toVisited successor: String) {
+            guard onStack.contains(successor) else { return }
+            let candidate = indexOf[successor] ?? nextIndex
+            lowLink[node] = min(lowLink[node] ?? nextIndex, candidate)
+        }
+
+        /// When `node` is the root of a component, pops and returns that component.
+        mutating func popComponent(rootedAt node: String) -> [String]? {
+            guard (lowLink[node] ?? 0) == (indexOf[node] ?? -1) else { return nil }
+            var component: [String] = []
+            while let top = tarjanStack.last {
+                tarjanStack.removeLast()
+                onStack.remove(top)
+                component.append(top)
+                if top == node { break }
+            }
+            return component
+        }
+
+        /// Carries a settled child's low-link up to its parent.
+        mutating func propagate(from child: String, to parent: String) {
+            let childLow = lowLink[child] ?? nextIndex
+            lowLink[parent] = min(lowLink[parent] ?? nextIndex, childLow)
+        }
+    }
+
+    /// One step of the iterative Tarjan walk on the frame at the top of `work`.
+    ///
+    /// - Returns: A component (unordered) when this step settled a component root.
+    private func advanceTarjan(_ work: inout [TarjanFrame], state: inout TarjanState) -> [String]? {
+        guard let frame = work.last else { return nil }
+        let node = frame.node
+
+        if frame.next == 0 {
+            state.open(node)
+        }
+
+        let successors = dependencies(of: node).sorted()
+
+        if frame.next < successors.count {
+            work[work.count - 1].next += 1
+            let successor = successors[frame.next]
+            if state.indexOf[successor] == nil {
+                work.append((successor, 0))
+            } else {
+                state.relax(node, toVisited: successor)
+            }
+            return nil
+        }
+
+        // All successors of `node` are visited — settle it.
+        let component = state.popComponent(rootedAt: node)
+
+        work.removeLast()
+        if let parent = work.last {
+            state.propagate(from: node, to: parent.node)
+        }
+        return component
     }
 
     /// Dependency cycles: strongly-connected components that contain more than one

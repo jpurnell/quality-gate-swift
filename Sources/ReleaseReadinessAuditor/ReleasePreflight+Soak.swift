@@ -18,65 +18,92 @@ extension ReleasePreflight {
         result: SoakResult?, currentDigest: String, tag: String, release: SoakRelease, now: Date
     ) -> SoakReport {
         let version = tag.hasPrefix("v") ? String(tag.dropFirst()) : tag
-        var findings: [Finding] = []
-        var notes: [Finding] = []
 
         if let waiver = release.waiver, waiver.version.trimmingCharacters(in: CharacterSet(charactersIn: "vV")) == version {
-            notes.append(Finding(
+            let note = Finding(
                 ruleId: "release.soak-waived",
                 message: "The soak for \(version) is waived: \(waiver.reason) (\(waiver.date)).",
-                remedy: "None; the waiver names this version only and does not carry to the next."))
-            return SoakReport(findings: [], notes: notes)
+                remedy: "None; the waiver names this version only and does not carry to the next.")
+            return SoakReport(findings: [], notes: [note])
         }
 
         let required = SoakTagClass(tag: tag).map(release.requiredFor.contains) ?? false
         guard let result else {
-            if required {
-                findings.append(Finding(
-                    ruleId: "release.soak-missing",
-                    message: "\(tag) requires a soak and no result exists.",
-                    remedy: "Run the package's soak for at least \(release.minSeconds / 60) minutes, then `quality-gate soak seal`."))
-            } else {
-                notes.append(Finding(
-                    ruleId: "release.soak-advised", message: "No soak result exists for \(tag); a soak is advised for this tag but not required.",
-                    remedy: "Optional: run the package's soak and `quality-gate soak seal`."))
-            }
-            return SoakReport(findings: findings, notes: notes)
+            return missingSoakReport(tag: tag, required: required, release: release)
         }
         guard required else {
-            notes.append(Finding(
+            let note = Finding(
                 ruleId: "release.soak-advised", message: "A soak result exists for \(tag); a soak is advised for this tag but not required, so it was not judged.",
-                remedy: "None."))
-            return SoakReport(findings: [], notes: notes)
+                remedy: "None.")
+            return SoakReport(findings: [], notes: [note])
         }
 
         guard result.schemaVersion == SoakResult.currentSchemaVersion, result.intervalSeconds > 0 else {
-            findings.append(Finding(
+            let finding = Finding(
                 ruleId: "release.soak-unreadable",
                 message: "The soak result is in schema \(result.schemaVersion) or has no sampling interval; this gate reads schema \(SoakResult.currentSchemaVersion).",
-                remedy: "Seal the soak again with this version of quality-gate."))
-            return SoakReport(findings: findings, notes: notes)
+                remedy: "Seal the soak again with this version of quality-gate.")
+            return SoakReport(findings: [finding], notes: [])
         }
 
+        let tooShort = result.durationSeconds < release.minSeconds
+        let expected = Double(result.durationSeconds) / Double(result.intervalSeconds)
+        let sparse = Double(result.samples.count) < 0.8 * expected
+        let promisedSamples = Int(expected)
+        var findings = coverageFindings(
+            result, currentDigest: currentDigest, release: release, now: now,
+            tooShort: tooShort, sparse: sparse, promisedSamples: promisedSamples)
+
+        let recomputed = SoakJudgement.judge(samples: result.samples, architecture: result.architecture, limits: release.limits)
+        findings += judgementFindings(recomputed, result: result, release: release, judgeable: !tooShort && !sparse)
+
+        var notes: [Finding] = []
+        if !recomputed.notes.isEmpty {
+            notes.append(Finding(
+                ruleId: "release.soak-uncalibrated", message: recomputed.notes.joined(separator: "; ") + ".",
+                remedy: "None required; the verdict stands, but the rule has not been measured on this host."))
+        }
+        return SoakReport(findings: findings, notes: notes)
+    }
+
+    /// No soak result: a finding when the tag requires one, a note otherwise.
+    private static func missingSoakReport(tag: String, required: Bool, release: SoakRelease) -> SoakReport {
+        guard required else {
+            let note = Finding(
+                ruleId: "release.soak-advised", message: "No soak result exists for \(tag); a soak is advised for this tag but not required.",
+                remedy: "Optional: run the package's soak and `quality-gate soak seal`.")
+            return SoakReport(findings: [], notes: [note])
+        }
+        let finding = Finding(
+            ruleId: "release.soak-missing",
+            message: "\(tag) requires a soak and no result exists.",
+            remedy: "Run the package's soak for at least \(release.minSeconds / 60) minutes, then `quality-gate soak seal`.")
+        return SoakReport(findings: [finding], notes: [])
+    }
+
+    /// Whether the soak covers what is being released: its source, its length, its sampling
+    /// and its age.
+    private static func coverageFindings(
+        _ result: SoakResult, currentDigest: String, release: SoakRelease, now: Date,
+        tooShort: Bool, sparse: Bool, promisedSamples: Int
+    ) -> [Finding] {
+        var findings: [Finding] = []
         if result.sourceDigest != currentDigest {
             findings.append(Finding(
                 ruleId: "release.soak-stale-source",
                 message: "The soak measured different source than is being released.",
                 remedy: "Soak the source being released, then seal it again."))
         }
-        let tooShort = result.durationSeconds < release.minSeconds
         if tooShort {
             findings.append(Finding(
                 ruleId: "release.soak-too-short",
                 message: "The soak ran \(result.durationSeconds / 60) minutes; at least \(release.minSeconds / 60) are required.",
                 remedy: "Run the soak longer: the first \(Int(release.limits.preWarmSeconds / 60)) minutes are not judged."))
         }
-        let expected = Double(result.durationSeconds) / Double(result.intervalSeconds)
-        let sparse = Double(result.samples.count) < 0.8 * expected
         if sparse {
             findings.append(Finding(
                 ruleId: "release.soak-sparse",
-                message: "The soak holds \(result.samples.count) samples; its duration and interval promise about \(Int(expected)).",
+                message: "The soak holds \(result.samples.count) samples; its duration and interval promise about \(promisedSamples).",
                 remedy: "Check that the sampler kept running, and seal a complete run."))
         }
         if now.timeIntervalSince(result.endedAt) > Double(release.maxAgeDays) * 86_400 {
@@ -85,8 +112,16 @@ extension ReleasePreflight {
                 message: "The soak ended more than \(release.maxAgeDays) days ago.",
                 remedy: "Soak again close to the release."))
         }
+        return findings
+    }
 
-        let recomputed = SoakJudgement.judge(samples: result.samples, architecture: result.architecture, limits: release.limits)
+    /// What the recomputed verdict, the recorded one, the drain and the footprint's
+    /// resolution say. An inconclusive verdict is a finding only when the soak was
+    /// `judgeable` — long and dense enough that nothing above already explains it.
+    private static func judgementFindings(
+        _ recomputed: SoakEvaluation, result: SoakResult, release: SoakRelease, judgeable: Bool
+    ) -> [Finding] {
+        var findings: [Finding] = []
         switch recomputed.verdict {
         case .pass:
             break
@@ -95,7 +130,7 @@ extension ReleasePreflight {
                 ruleId: "release.soak-grew", message: reasons.joined(separator: "; ") + ".",
                 remedy: "Find what grows: compare footprint categories and the descriptor count across the window."))
         case .inconclusive(let reason):
-            if !tooShort && !sparse {
+            if judgeable {
                 findings.append(Finding(
                     ruleId: "release.soak-unjudged", message: "The soak could not be judged: \(reason).",
                     remedy: "Run longer, or fix the sampling, so the judged window is covered."))
@@ -120,12 +155,6 @@ extension ReleasePreflight {
                 message: "Every footprint reading in the judged window is a whole number of megabytes; growth under a megabyte cannot show.",
                 remedy: "Sample the footprint in bytes (`footprint -f bytes`), not in whole megabytes."))
         }
-
-        if !recomputed.notes.isEmpty {
-            notes.append(Finding(
-                ruleId: "release.soak-uncalibrated", message: recomputed.notes.joined(separator: "; ") + ".",
-                remedy: "None required; the verdict stands, but the rule has not been measured on this host."))
-        }
-        return SoakReport(findings: findings, notes: notes)
+        return findings
     }
 }

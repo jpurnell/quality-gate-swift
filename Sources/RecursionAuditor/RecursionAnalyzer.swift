@@ -235,55 +235,9 @@ final class RecursionVisitor: SyntaxVisitor {
 
         // Self-recursion check (covers unconditional-self-call and protocol-extension-default-self).
         if let body {
-            let selfRefs = findRecursiveCalls(
-                in: Syntax(body),
-                ownSignature: signature,
-                ownParameterTypes: node.signature.parameterClause.parameters.map {
-                    normalizeTypeSpelling($0.type.description)
-                }
-            )
-            if !selfRefs.isEmpty, isSuppressed(atLine: location.line) {
-                if insideProtocolExtension {
-                    deferSuppression(
-                        of: signature, atLine: location.line,
-                        silencing: "recursion.protocol-extension-default-self")
-                } else if !selfBaseCase {
-                    deferSuppression(
-                        of: signature, atLine: location.line, silencing: "recursion.unconditional-self-call")
-                }
-            }
-            if !selfRefs.isEmpty, !isSuppressed(atLine: location.line) {
-                let unresolved = Diagnostic(
-                    severity: .note,
-                    message: "'\(displayName)' is declared more than once with these argument labels, so a call matching them is resolved by parameter type — which a syntactic pass cannot do. Recorded as unresolved rather than reported as recursion; no pass currently adjudicates it.",
-                    filePath: location.file,
-                    lineNumber: location.line,
-                    columnNumber: location.column,
-                    ruleId: "recursion.self-reference-unresolved",
-                    suggestedFix: "Read the call and confirm which overload it selects. The index pass resolves this automatically where it can see the file — overloads are distinct symbols there — so a site reaching this note is one it could not see: code excluded by a platform condition or a package trait, a test target, or a failed index build. The pass reports which of those applies."
-                )
-                if insideProtocolExtension {
-                    pendingSelfCalls.append((signature, Diagnostic(
-                        severity: .error,
-                        message: "protocol extension default '\(displayName)' calls itself, causing infinite recursion for any conformer that does not override",
-                        filePath: location.file,
-                        lineNumber: location.line,
-                        columnNumber: location.column,
-                        ruleId: "recursion.protocol-extension-default-self",
-                        suggestedFix: "Delegate to a different protocol requirement instead of calling '\(displayName)'."
-                    ), unresolved))
-                } else if !selfBaseCase {
-                    pendingSelfCalls.append((signature, Diagnostic(
-                        severity: .warning,
-                        message: "function '\(displayName)' calls itself with no guard-driven base case",
-                        filePath: location.file,
-                        lineNumber: location.line,
-                        columnNumber: location.column,
-                        ruleId: "recursion.unconditional-self-call",
-                        suggestedFix: "Add a guard clause that returns or throws before recursing."
-                    ), unresolved))
-                }
-            }
+            checkSelfRecursion(
+                in: body, of: node, signature: signature, displayName: displayName,
+                location: location, selfBaseCase: selfBaseCase)
         }
 
         declarations.append(DeclarationInfo(
@@ -296,6 +250,67 @@ final class RecursionVisitor: SyntaxVisitor {
             isCallable: true,
             candidateBaseCases: body.map { candidateBaseCases(in: Syntax($0), converter: converter) } ?? []
         ))
+    }
+
+    /// The self-recursion half of `analyzeFunction`: finds calls to `signature` in `body`
+    /// and routes each through the overload census, or records the marker that silences it.
+    private func checkSelfRecursion(
+        in body: CodeBlockSyntax,
+        of node: FunctionDeclSyntax,
+        signature: Signature,
+        displayName: String,
+        location: SourceLocation,
+        selfBaseCase: Bool
+    ) {
+        let selfRefs = findRecursiveCalls(
+            in: Syntax(body),
+            ownSignature: signature,
+            ownParameterTypes: node.signature.parameterClause.parameters.map {
+                normalizeTypeSpelling($0.type.description)
+            }
+        )
+        guard !selfRefs.isEmpty else { return }
+        guard !isSuppressed(atLine: location.line) else {
+            if insideProtocolExtension {
+                deferSuppression(
+                    of: signature, atLine: location.line,
+                    silencing: "recursion.protocol-extension-default-self")
+            } else if !selfBaseCase {
+                deferSuppression(
+                    of: signature, atLine: location.line, silencing: "recursion.unconditional-self-call")
+            }
+            return
+        }
+        let unresolved = Diagnostic(
+            severity: .note,
+            message: "'\(displayName)' is declared more than once with these argument labels, so a call matching them is resolved by parameter type — which a syntactic pass cannot do. Recorded as unresolved rather than reported as recursion; no pass currently adjudicates it.",
+            filePath: location.file,
+            lineNumber: location.line,
+            columnNumber: location.column,
+            ruleId: "recursion.self-reference-unresolved",
+            suggestedFix: "Read the call and confirm which overload it selects. The index pass resolves this automatically where it can see the file — overloads are distinct symbols there — so a site reaching this note is one it could not see: code excluded by a platform condition or a package trait, a test target, or a failed index build. The pass reports which of those applies."
+        )
+        if insideProtocolExtension {
+            pendingSelfCalls.append((signature, Diagnostic(
+                severity: .error,
+                message: "protocol extension default '\(displayName)' calls itself, causing infinite recursion for any conformer that does not override",
+                filePath: location.file,
+                lineNumber: location.line,
+                columnNumber: location.column,
+                ruleId: "recursion.protocol-extension-default-self",
+                suggestedFix: "Delegate to a different protocol requirement instead of calling '\(displayName)'."
+            ), unresolved))
+        } else if !selfBaseCase {
+            pendingSelfCalls.append((signature, Diagnostic(
+                severity: .warning,
+                message: "function '\(displayName)' calls itself with no guard-driven base case",
+                filePath: location.file,
+                lineNumber: location.line,
+                columnNumber: location.column,
+                ruleId: "recursion.unconditional-self-call",
+                suggestedFix: "Add a guard clause that returns or throws before recursing."
+            ), unresolved))
+        }
     }
 
     // MARK: Initializer declarations
@@ -389,83 +404,97 @@ final class RecursionVisitor: SyntaxVisitor {
     private func analyzeVariable(_ node: VariableDeclSyntax) {
         let siblings = siblingFunctionNames(of: node)
         for binding in node.bindings {
-            guard let pattern = binding.pattern.as(IdentifierPatternSyntax.self) else { continue }
-            let name = pattern.identifier.text
-            guard let accessorBlock = binding.accessorBlock else { continue }
+            analyzeBinding(binding, siblings: siblings)
+        }
+    }
 
-            let bindingLocation = startLocation(of: Syntax(binding))
+    private func analyzeBinding(_ binding: PatternBindingSyntax, siblings: Set<String>) {
+        guard let pattern = binding.pattern.as(IdentifierPatternSyntax.self) else { return }
+        let name = pattern.identifier.text
+        guard let accessorBlock = binding.accessorBlock else { return }
 
-            // Recorded so the index pass can learn this getter's base case. Not callable:
-            // cycle detection filters on that flag, and a property has never been one of
-            // its participants.
-            let getterBody: Syntax? = switch accessorBlock.accessors {
-            case .getter(let codeBlock): Syntax(codeBlock)
-            case .accessors(let accessors):
-                accessors.first { $0.accessorSpecifier.text == "get" }?.body.map(Syntax.init)
-            }
-            let propertySignature = Signature(typeContext: currentTypeContext, displayName: name)
-            declarations.append(DeclarationInfo(
-                signature: propertySignature,
-                location: bindingLocation,
-                hasBaseCase: getterBody.map { hasGuardEarlyExit(in: $0) } ?? false,
-                hasSelfBaseCase: getterBody.map {
-                    hasSelfBaseCase(in: $0, ownSignature: propertySignature)
-                } ?? false,
-                wasAnalysed: getterBody != nil,
-                outgoingCalls: [],
-                isCallable: false,
-                candidateBaseCases: getterBody.map { candidateBaseCases(in: $0, converter: converter) } ?? []
-            ))
+        let bindingLocation = startLocation(of: Syntax(binding))
 
-            switch accessorBlock.accessors {
-            case .getter(let codeBlock):
-                // Shorthand getter: `var x: Int { ... }`
-                if containsIdentifierReference(in: Syntax(codeBlock), name: name, siblingFunctions: siblings),
-                   !isSuppressed(atLine: bindingLocation.line, silencing: "recursion.computed-property-self") {
-                    diagnostics.append(Diagnostic(
-                        severity: .error,
-                        message: "computed property '\(name)' references itself in its getter",
-                        filePath: bindingLocation.file,
-                        lineNumber: bindingLocation.line,
-                        columnNumber: bindingLocation.column,
-                        ruleId: "recursion.computed-property-self",
-                        suggestedFix: "Use a private backing storage property instead of '\(name)'."
-                    ))
-                }
-            case .accessors(let accessors):
-                for accessor in accessors {
-                    let kind = accessor.accessorSpecifier.text
-                    guard let body = accessor.body else { continue }
-                    if kind == "get" {
-                        if containsIdentifierReference(in: Syntax(body), name: name, siblingFunctions: siblings),
-                           !isSuppressed(atLine: bindingLocation.line, silencing: "recursion.computed-property-self") {
-                            diagnostics.append(Diagnostic(
-                                severity: .error,
-                                message: "computed property '\(name)' references itself in its getter",
-                                filePath: bindingLocation.file,
-                                lineNumber: bindingLocation.line,
-                                columnNumber: bindingLocation.column,
-                                ruleId: "recursion.computed-property-self",
-                                suggestedFix: "Use a private backing storage property instead of '\(name)'."
-                            ))
-                        }
-                    } else if kind == "set" {
-                        if containsAssignmentTo(name: name, in: Syntax(body)),
-                           !isSuppressed(atLine: bindingLocation.line, silencing: "recursion.setter-self") {
-                            diagnostics.append(Diagnostic(
-                                severity: .error,
-                                message: "computed property setter for '\(name)' assigns to itself",
-                                filePath: bindingLocation.file,
-                                lineNumber: bindingLocation.line,
-                                columnNumber: bindingLocation.column,
-                                ruleId: "recursion.setter-self",
-                                suggestedFix: "Assign to a private backing storage property instead of '\(name)'."
-                            ))
-                        }
-                    }
+        // Recorded so the index pass can learn this getter's base case. Not callable:
+        // cycle detection filters on that flag, and a property has never been one of
+        // its participants.
+        let getterBody = Self.getterBody(of: accessorBlock)
+        let propertySignature = Signature(typeContext: currentTypeContext, displayName: name)
+        declarations.append(DeclarationInfo(
+            signature: propertySignature,
+            location: bindingLocation,
+            hasBaseCase: getterBody.map { hasGuardEarlyExit(in: $0) } ?? false,
+            hasSelfBaseCase: getterBody.map {
+                hasSelfBaseCase(in: $0, ownSignature: propertySignature)
+            } ?? false,
+            wasAnalysed: getterBody != nil,
+            outgoingCalls: [],
+            isCallable: false,
+            candidateBaseCases: getterBody.map { candidateBaseCases(in: $0, converter: converter) } ?? []
+        ))
+
+        switch accessorBlock.accessors {
+        case .getter(let codeBlock):
+            // Shorthand getter: `var x: Int { ... }`
+            checkGetterSelfReference(
+                in: Syntax(codeBlock), name: name, siblings: siblings, location: bindingLocation)
+        case .accessors(let accessors):
+            for accessor in accessors {
+                guard let body = accessor.body else { continue }
+                switch accessor.accessorSpecifier.text {
+                case "get":
+                    checkGetterSelfReference(
+                        in: Syntax(body), name: name, siblings: siblings, location: bindingLocation)
+                case "set":
+                    checkSetterSelfAssignment(in: Syntax(body), name: name, location: bindingLocation)
+                default:
+                    break
                 }
             }
         }
+    }
+
+    /// The getter body of an accessor block: the shorthand body, or the explicit `get`.
+    private static func getterBody(of accessorBlock: AccessorBlockSyntax) -> Syntax? {
+        switch accessorBlock.accessors {
+        case .getter(let codeBlock): Syntax(codeBlock)
+        case .accessors(let accessors):
+            accessors.first { $0.accessorSpecifier.text == "get" }?.body.map(Syntax.init)
+        }
+    }
+
+    private func checkGetterSelfReference(
+        in body: Syntax, name: String, siblings: Set<String>, location: SourceLocation
+    ) {
+        guard containsIdentifierReference(in: body, name: name, siblingFunctions: siblings),
+              !isSuppressed(atLine: location.line, silencing: "recursion.computed-property-self") else {
+            return
+        }
+        diagnostics.append(Diagnostic(
+            severity: .error,
+            message: "computed property '\(name)' references itself in its getter",
+            filePath: location.file,
+            lineNumber: location.line,
+            columnNumber: location.column,
+            ruleId: "recursion.computed-property-self",
+            suggestedFix: "Use a private backing storage property instead of '\(name)'."
+        ))
+    }
+
+    private func checkSetterSelfAssignment(in body: Syntax, name: String, location: SourceLocation) {
+        guard containsAssignmentTo(name: name, in: body),
+              !isSuppressed(atLine: location.line, silencing: "recursion.setter-self") else {
+            return
+        }
+        diagnostics.append(Diagnostic(
+            severity: .error,
+            message: "computed property setter for '\(name)' assigns to itself",
+            filePath: location.file,
+            lineNumber: location.line,
+            columnNumber: location.column,
+            ruleId: "recursion.setter-self",
+            suggestedFix: "Assign to a private backing storage property instead of '\(name)'."
+        ))
     }
 
     // MARK: Subscript declarations
@@ -490,11 +519,7 @@ final class RecursionVisitor: SyntaxVisitor {
         // Recorded for the same reason as a computed property: the index graph admits a
         // subscript's accessors, so a subscript that plainly returns has to be able to
         // say so. Not callable — cycle detection filters on that flag.
-        let subscriptGetterBody: Syntax? = switch accessorBlock.accessors {
-        case .getter(let codeBlock): Syntax(codeBlock)
-        case .accessors(let accessors):
-            accessors.first { $0.accessorSpecifier.text == "get" }?.body.map(Syntax.init)
-        }
+        let subscriptGetterBody = Self.getterBody(of: accessorBlock)
         declarations.append(DeclarationInfo(
             signature: signature,
             location: location,
@@ -555,23 +580,32 @@ final class RecursionVisitor: SyntaxVisitor {
             ), unresolved))
         }
 
+        for kind in recursiveSubscriptAccessors(of: accessorBlock, labels: labels) {
+            if kind == "get" {
+                reportGetter()
+            } else {
+                reportSetter()
+            }
+        }
+    }
+
+    /// The accessors of a subscript that reach `self[…]` with the subscript's own labels,
+    /// in declaration order: `"get"` for a getter that calls it, `"set"` for a setter that
+    /// assigns through it.
+    private func recursiveSubscriptAccessors(of accessorBlock: AccessorBlockSyntax, labels: [String]) -> [String] {
         switch accessorBlock.accessors {
         case .getter(let codeBlock):
-            if containsSelfSubscriptCall(in: Syntax(codeBlock), labels: labels) {
-                reportGetter()
-            }
+            return containsSelfSubscriptCall(in: Syntax(codeBlock), labels: labels) ? ["get"] : []
         case .accessors(let accessors):
-            for accessor in accessors {
-                let kind = accessor.accessorSpecifier.text
-                guard let body = accessor.body else { continue }
-                if kind == "get" {
-                    if containsSelfSubscriptCall(in: Syntax(body), labels: labels) {
-                        reportGetter()
-                    }
-                } else if kind == "set" {
-                    if containsSelfSubscriptAssignment(in: Syntax(body), labels: labels) {
-                        reportSetter()
-                    }
+            return accessors.compactMap { accessor -> String? in
+                guard let body = accessor.body else { return nil }
+                switch accessor.accessorSpecifier.text {
+                case "get":
+                    return containsSelfSubscriptCall(in: Syntax(body), labels: labels) ? "get" : nil
+                case "set":
+                    return containsSelfSubscriptAssignment(in: Syntax(body), labels: labels) ? "set" : nil
+                default:
+                    return nil
                 }
             }
         }

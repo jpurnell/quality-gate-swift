@@ -88,16 +88,11 @@ enum ClaimAssertionInjector {
         let resumeArticleLine: Int
     }
 
-    /// Returns `assembled` with an assertion after every checkable value claim and a stdout
-    /// marker before every checkable transcript claim.
-    ///
-    /// An article with no checkable claims comes back byte-identical, helpers and all
-    /// omitted — instrumenting a program that has nothing to report would change what it
-    /// compiles for no gain.
-    ///
-    /// - Parameter assembled: The program as `doc-code` and `doc-run` see it.
-    /// - Returns: The instrumented program, with a line map that still resolves.
-    static func inject(into assembled: AssembledArticle) -> AssembledArticle {
+    /// The injection to make after each value claim's binding, and before each transcript
+    /// claim's print, keyed by assembled line.
+    private static func injections(
+        for assembled: AssembledArticle
+    ) -> (after: [Int: Injection], before: [Int: Injection]) {
         var after: [Int: Injection] = [:]
         var before: [Int: Injection] = [:]
 
@@ -125,6 +120,20 @@ enum ClaimAssertionInjector {
                 continue
             }
         }
+        return (after, before)
+    }
+
+    /// Returns `assembled` with an assertion after every checkable value claim and a stdout
+    /// marker before every checkable transcript claim.
+    ///
+    /// An article with no checkable claims comes back byte-identical, helpers and all
+    /// omitted — instrumenting a program that has nothing to report would change what it
+    /// compiles for no gain.
+    ///
+    /// - Parameter assembled: The program as `doc-code` and `doc-run` see it.
+    /// - Returns: The instrumented program, with a line map that still resolves.
+    static func inject(into assembled: AssembledArticle) -> AssembledArticle {
+        let (after, before) = injections(for: assembled)
 
         guard !after.isEmpty || !before.isEmpty else { return assembled }
 

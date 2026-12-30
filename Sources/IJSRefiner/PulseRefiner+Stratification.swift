@@ -106,42 +106,47 @@ extension PulseRefiner {
             }
 
             let groupSnaps: [DailySnapshot] = dateSnapshots.compactMap { (date, snaps) in
-                let totalRuns = snaps.reduce(0) { $0 + $1.gateRuns }
-                let totalPassed = snaps.reduce(0) { $0 + $1.passedRuns }
-                let totalFailed = snaps.reduce(0) { $0 + $1.failedRuns }
-                let totalOverrides = snaps.reduce(0) { $0 + $1.overrides }
-                let totalCalibrations = snaps.reduce(0) { $0 + $1.calibrations }
-
-                var mergedFailures: [String: Int] = [:]
-                for snap in snaps {
-                    for (checker, count) in snap.failuresByChecker {
-                        mergedFailures[checker, default: 0] += count
-                    }
-                }
-
-                var mergedOverrides: [RiskTier: Int] = [:]
-                for snap in snaps {
-                    for (tier, count) in snap.overridesByRiskTier {
-                        mergedOverrides[tier, default: 0] += count
-                    }
-                }
-
-                return DailySnapshot(
-                    date: date,
-                    scope: groupID,
-                    gateRuns: totalRuns,
-                    passedRuns: totalPassed,
-                    failedRuns: totalFailed,
-                    overrides: totalOverrides,
-                    calibrations: totalCalibrations,
-                    failuresByChecker: mergedFailures,
-                    overridesByRiskTier: mergedOverrides
-                )
+                pooledSnapshot(date: date, scope: groupID, members: snaps)
             }.sorted { $0.date < $1.date }
 
             result[groupID] = groupSnaps
         }
 
         return result
+    }
+
+    /// One group-level snapshot for `date`: the member snapshots' counts summed.
+    private func pooledSnapshot(date: Date, scope groupID: String, members snaps: [DailySnapshot]) -> DailySnapshot {
+        let totalRuns = snaps.reduce(0) { $0 + $1.gateRuns }
+        let totalPassed = snaps.reduce(0) { $0 + $1.passedRuns }
+        let totalFailed = snaps.reduce(0) { $0 + $1.failedRuns }
+        let totalOverrides = snaps.reduce(0) { $0 + $1.overrides }
+        let totalCalibrations = snaps.reduce(0) { $0 + $1.calibrations }
+
+        var mergedFailures: [String: Int] = [:]
+        for snap in snaps {
+            for (checker, count) in snap.failuresByChecker {
+                mergedFailures[checker, default: 0] += count
+            }
+        }
+
+        var mergedOverrides: [RiskTier: Int] = [:]
+        for snap in snaps {
+            for (tier, count) in snap.overridesByRiskTier {
+                mergedOverrides[tier, default: 0] += count
+            }
+        }
+
+        return DailySnapshot(
+            date: date,
+            scope: groupID,
+            gateRuns: totalRuns,
+            passedRuns: totalPassed,
+            failedRuns: totalFailed,
+            overrides: totalOverrides,
+            calibrations: totalCalibrations,
+            failuresByChecker: mergedFailures,
+            overridesByRiskTier: mergedOverrides
+        )
     }
 }

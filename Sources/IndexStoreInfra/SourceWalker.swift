@@ -87,10 +87,28 @@ public enum SourceWalker {
 
     /// Walks `root`, returning the `.swift` files found *and* an account of what was left out.
     public static func walk(under root: URL, excludePatterns: [String] = []) -> WalkResult {
-        let fm = FileManager.default
         let walker = FileTreeWalker(root: root, options: [.skipsHiddenFiles])
+        var tally = WalkTally(ignored: gitIgnoredPaths(under: root), excludePatterns: excludePatterns)
+        for entry in walker {
+            if entry.isDirectory {
+                if tally.skipsDirectory(entry) { walker.skipDescendants() }
+                continue
+            }
+            tally.visitFile(entry)
+        }
+        return WalkResult(
+            files: tally.out,
+            excludedByPattern: tally.byPattern,
+            excludedByGitIgnore: tally.byIgnoreFile,
+            gitIgnoredDirectories: tally.ignoredDirectories,
+            nestedPackageDirectories: tally.nestedPackages,
+            propertyLists: tally.plists)
+    }
 
-        let ignored = gitIgnoredPaths(under: root)
+    /// What `walk(under:excludePatterns:)` has kept and left out so far.
+    private struct WalkTally {
+        let ignored: Set<String>
+        let excludePatterns: [String]
         var out: [String] = []
         var plists: [String] = []
         var byPattern = 0
@@ -98,51 +116,54 @@ public enum SourceWalker {
         var ignoredDirectories = 0
         var nestedPackages = 0
 
-        for entry in walker {
-            let url = entry.url
+        init(ignored: Set<String>, excludePatterns: [String]) {
+            self.ignored = ignored
+            self.excludePatterns = excludePatterns
+        }
+
+        /// Whether the walk skips a directory's descendants, counting the reason.
+        mutating func skipsDirectory(_ entry: FileTreeWalker.Entry) -> Bool {
             let name = entry.name
-            if entry.isDirectory {
-                // The default skip list is tested *first*, and the order is load-bearing for the
-                // reported number. `.build` and `.swiftpm` are both default-skipped and
-                // git-ignored; charging them to git-ignore would give every repository a large
-                // count dominated by build output, saying nothing about the scope decision this
-                // reporting exists to expose — and a number nobody reads is worse than none.
-                if defaultSkipDirectories.contains(name)
-                    || name.hasSuffix(".xcodeproj")
-                    || name.hasSuffix(".xcworkspace") {
-                    walker.skipDescendants()
-                } else if ignored.contains(url.standardizedFileURL.path) {
-                    ignoredDirectories += 1
-                    walker.skipDescendants()
-                } else if fm.fileExists(atPath: url.appendingPathComponent("Package.swift").path) {
-                    // A different package. Only reachable for a *nested* directory — the
-                    // walker never yields `root` itself, so a package's own manifest can
-                    // never make it walk itself away and report a clean pass over zero files.
-                    nestedPackages += 1
-                    walker.skipDescendants()
-                }
-                continue
+            // The default skip list is tested *first*, and the order is load-bearing for the
+            // reported number. `.build` and `.swiftpm` are both default-skipped and
+            // git-ignored; charging them to git-ignore would give every repository a large
+            // count dominated by build output, saying nothing about the scope decision this
+            // reporting exists to expose — and a number nobody reads is worse than none.
+            if SourceWalker.defaultSkipDirectories.contains(name)
+                || name.hasSuffix(".xcodeproj")
+                || name.hasSuffix(".xcworkspace") {
+                return true
             }
+            if ignored.contains(entry.url.standardizedFileURL.path) {
+                ignoredDirectories += 1
+                return true
+            }
+            if FileManager.default.fileExists(atPath: entry.url.appendingPathComponent("Package.swift").path) {
+                // A different package. Only reachable for a *nested* directory — the
+                // walker never yields `root` itself, so a package's own manifest can
+                // never make it walk itself away and report a clean pass over zero files.
+                nestedPackages += 1
+                return true
+            }
+            return false
+        }
+
+        /// Keeps a `.swift` file or `Info.plist`, unless a pattern or git excludes it.
+        mutating func visitFile(_ entry: FileTreeWalker.Entry) {
+            let url = entry.url
             let isSwift = url.pathExtension == "swift"
-            guard isSwift || name.hasSuffix("Info.plist") else { continue }
+            guard isSwift || entry.name.hasSuffix("Info.plist") else { return }
             let path = entry.path
-            if shouldExclude(path: path, patterns: excludePatterns) {
+            if SourceWalker.shouldExclude(path: path, patterns: excludePatterns) {
                 if isSwift { byPattern += 1 }
-                continue
+                return
             }
             if ignored.contains(url.standardizedFileURL.path) {
                 if isSwift { byIgnoreFile += 1 }
-                continue
+                return
             }
             if isSwift { out.append(path) } else { plists.append(path) }
         }
-        return WalkResult(
-            files: out,
-            excludedByPattern: byPattern,
-            excludedByGitIgnore: byIgnoreFile,
-            gitIgnoredDirectories: ignoredDirectories,
-            nestedPackageDirectories: nestedPackages,
-            propertyLists: plists)
     }
 
     /// Absolute paths git has been told to ignore under `root`.

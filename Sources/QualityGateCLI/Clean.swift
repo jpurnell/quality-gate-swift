@@ -145,26 +145,40 @@ extension Clean {
                 let work = LandedWork(repository: repository, includeRemote: remote, includeBuild: build)
                 let items = work.plan()
                 if applying {
-                    for item in items { if case .keep(let reason) = item.decision { print("keep     \(Clean.describe(item)) (\(reason.rawValue))") } }
-                    for result in work.apply(items) {
-                        if let failure = result.failure {
-                            failures += 1
-                            print("FAILED   \(Clean.describe(result.item)): \(failure)")
-                        } else {
-                            print("removed  \(Clean.describe(result.item))")
-                        }
-                    }
+                    failures += Self.applyPlan(items, with: work)
                 } else {
-                    for item in items {
-                        switch item.decision {
-                        case .remove: print("would remove  \(Clean.describe(item))")
-                        case .keep(let reason): print("keep          \(Clean.describe(item)) (\(reason.rawValue))")
-                        }
-                    }
+                    Self.previewPlan(items)
                 }
             }
             if !applying { print("Nothing was removed; add --apply.") }
             if failures > 0 { throw ExitCode.failure }
+        }
+
+        /// Removes what `work` planned, printing each kept and removed item.
+        ///
+        /// - Returns: The number of removals that failed.
+        private static func applyPlan(_ items: [CleanupItem], with work: LandedWork) -> Int {
+            var failures = 0
+            for item in items { if case .keep(let reason) = item.decision { print("keep     \(Clean.describe(item)) (\(reason.rawValue))") } }
+            for result in work.apply(items) {
+                if let failure = result.failure {
+                    failures += 1
+                    print("FAILED   \(Clean.describe(result.item)): \(failure)")
+                } else {
+                    print("removed  \(Clean.describe(result.item))")
+                }
+            }
+            return failures
+        }
+
+        /// Prints what `--apply` would remove and keep, removing nothing.
+        private static func previewPlan(_ items: [CleanupItem]) {
+            for item in items {
+                switch item.decision {
+                case .remove: print("would remove  \(Clean.describe(item))")
+                case .keep(let reason): print("keep          \(Clean.describe(item)) (\(reason.rawValue))")
+                }
+            }
         }
     }
 

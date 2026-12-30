@@ -252,26 +252,7 @@ extension FallbackVisitor {
         let arguments = call.arguments.map { evaluate($0.expression, depth: depth) }
 
         if let callee = call.calledExpression.as(DeclReferenceExprSyntax.self) {
-            let name = callee.baseName.text
-
-            // `Double(x)` is `x`. `Double(count)` is a number.
-            if FallbackTypes.floatingPointTypeNames.contains(name) || genericNames.contains(name) {
-                let converted = Self.combine(arguments)
-                if case .carriesNaN = converted { return converted }
-                return .finite
-            }
-
-            // `floor(x)` is as much a number as `x` was.
-            if Self.passthroughFunctions.contains(name) {
-                return Self.combine(arguments)
-            }
-
-            // A function this file declares as returning floating-point. Its
-            // result has no name, so nothing can have checked it.
-            if declarations.returnKinds[name] == .floatingPoint, kind(ofName: name) == nil {
-                return .carriesNaN([Subject(key: nil, display: call.trimmedDescription)])
-            }
-            return .unknown
+            return evaluate(call: call, named: callee.baseName.text, arguments: arguments)
         }
 
         guard let callee = call.calledExpression.as(MemberAccessExprSyntax.self),
@@ -304,6 +285,29 @@ extension FallbackVisitor {
         // `T.pow(a, b)`, `Double.maximum(a, b)`.
         if isFloatingPointTypeName(base) {
             return Self.combine(arguments)
+        }
+        return .unknown
+    }
+
+    /// The value of a call to a bare name: a floating-point conversion, a passthrough
+    /// function, or a function this file declares.
+    private func evaluate(call: FunctionCallExprSyntax, named name: String, arguments: [FallbackValue]) -> FallbackValue {
+        // `Double(x)` is `x`. `Double(count)` is a number.
+        if FallbackTypes.floatingPointTypeNames.contains(name) || genericNames.contains(name) {
+            let converted = Self.combine(arguments)
+            if case .carriesNaN = converted { return converted }
+            return .finite
+        }
+
+        // `floor(x)` is as much a number as `x` was.
+        if Self.passthroughFunctions.contains(name) {
+            return Self.combine(arguments)
+        }
+
+        // A function this file declares as returning floating-point. Its
+        // result has no name, so nothing can have checked it.
+        if declarations.returnKinds[name] == .floatingPoint, kind(ofName: name) == nil {
+            return .carriesNaN([Subject(key: nil, display: call.trimmedDescription)])
         }
         return .unknown
     }

@@ -91,18 +91,9 @@ public enum ArticleAssembler {
     ///     module the catalogue documents.
     /// - Returns: The assembled program with its coverage counts and line map.
     public static func assemble(_ markdown: String, imports: [String]) -> AssembledArticle {
-        var out: [String] = imports.map { "import \($0)" }
-        out.append("")
-
-        var lineMap: [Int: Int] = [:]
-        var found = 0
-        var checked = 0
-        var exempt = 0
-        var exemptLines: [Int] = []
-        var claims: [OutputClaim] = []
+        var assembly = Assembly(imports: imports)
         var markerPending = false
 
-        let preamble = Set(imports.map { "import \($0)" })
         let lines = markdown.lines
         var index = 0
 
@@ -127,50 +118,85 @@ public enum ArticleAssembler {
 
             // Consume the whole fence regardless of language, so a nested ```swift inside a
             // shell transcript is never mistaken for a block of its own.
-            var body: [String] = []
-            var cursor = index + 1
-            while cursor < lines.count, !fence.closes(lines[cursor]) {
-                body.append(dedent(lines[cursor], by: fence.indent))
-                cursor += 1
-            }
+            let (body, cursor) = fenceBody(lines, openingAt: index, fence: fence)
 
             if fence.isSwift {
-                found += 1
-                if markerPending {
-                    exempt += 1
-                    exemptLines.append(index + 1)
-                    claims += ClaimExtractor.claims(
-                        inBlock: body, firstArticleLine: index + 2,
-                        firstAssembledLine: 0, isExempt: true)
-                } else {
-                    checked += 1
-                    // 1-indexed article line of `body[0]`: the fence opens at `index + 1`.
-                    lineMap[out.count + 1] = index + 2
-                    claims += ClaimExtractor.claims(
-                        inBlock: body, firstArticleLine: index + 2,
-                        firstAssembledLine: out.count + 2, isExempt: false)
-                    out.append("// >>> article line \(index + 2)")
-                    out.append(contentsOf: body.map { statement in
-                        preamble.contains(statement.trimmingCharacters(in: .whitespaces))
-                            ? "// " + statement
-                            : statement
-                    })
-                    out.append("")
-                }
+                assembly.addSwiftBlock(body, openingIndex: index, exempt: markerPending)
             }
 
             markerPending = false
             index = cursor + 1
         }
 
-        return AssembledArticle(
-            source: out.joined(separator: "\n") + "\n",
-            fencesFound: found,
-            fencesChecked: checked,
-            fencesExempt: exempt,
-            exemptFenceLines: exemptLines,
-            claims: claims,
-            lineMap: lineMap)
+        return assembly.article
+    }
+
+    /// The dedented body of the fence opening at `index`, and the index of its closing line
+    /// (or `lines.count` when it never closes).
+    private static func fenceBody(_ lines: [String], openingAt index: Int, fence: Fence) -> ([String], Int) {
+        var body: [String] = []
+        var cursor = index + 1
+        while cursor < lines.count, !fence.closes(lines[cursor]) {
+            body.append(dedent(lines[cursor], by: fence.indent))
+            cursor += 1
+        }
+        return (body, cursor)
+    }
+
+    /// The program being assembled, and the counts and maps that go with it.
+    private struct Assembly {
+        var out: [String]
+        var lineMap: [Int: Int] = [:]
+        var found = 0
+        var checked = 0
+        var exempt = 0
+        var exemptLines: [Int] = []
+        var claims: [OutputClaim] = []
+        let preamble: Set<String>
+
+        init(imports: [String]) {
+            out = imports.map { "import \($0)" }
+            out.append("")
+            preamble = Set(imports.map { "import \($0)" })
+        }
+
+        /// Adds a Swift block whose fence opens at 0-based article line `index`.
+        mutating func addSwiftBlock(_ body: [String], openingIndex index: Int, exempt isExempt: Bool) {
+            found += 1
+            guard !isExempt else {
+                exempt += 1
+                exemptLines.append(index + 1)
+                claims += ClaimExtractor.claims(
+                    inBlock: body, firstArticleLine: index + 2,
+                    firstAssembledLine: 0, isExempt: true)
+                return
+            }
+            checked += 1
+            // 1-indexed article line of `body[0]`: the fence opens at `index + 1`.
+            lineMap[out.count + 1] = index + 2
+            claims += ClaimExtractor.claims(
+                inBlock: body, firstArticleLine: index + 2,
+                firstAssembledLine: out.count + 2, isExempt: false)
+            out.append("// >>> article line \(index + 2)")
+            let preamble = preamble
+            out.append(contentsOf: body.map { statement in
+                preamble.contains(statement.trimmingCharacters(in: .whitespaces))
+                    ? "// " + statement
+                    : statement
+            })
+            out.append("")
+        }
+
+        var article: AssembledArticle {
+            AssembledArticle(
+                source: out.joined(separator: "\n") + "\n",
+                fencesFound: found,
+                fencesChecked: checked,
+                fencesExempt: exempt,
+                exemptFenceLines: exemptLines,
+                claims: claims,
+                lineMap: lineMap)
+        }
     }
 
     /// Removes up to `count` leading spaces or tabs, leaving deeper indentation intact.

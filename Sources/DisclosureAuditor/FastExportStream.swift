@@ -167,29 +167,37 @@ enum PathCoding {
             guard c == 0x5C else { out.append(c); i += 1; continue }
             i += 1
             guard i < bytes.count else { break }
-            let e = bytes[i]
-            switch e {
-            case 0x6E: out.append(0x0A); i += 1
-            case 0x74: out.append(0x09); i += 1
-            case 0x61: out.append(0x07); i += 1
-            case 0x62: out.append(0x08); i += 1
-            case 0x66: out.append(0x0C); i += 1
-            case 0x72: out.append(0x0D); i += 1
-            case 0x76: out.append(0x0B); i += 1
-            case 0x5C, 0x22: out.append(e); i += 1
-            case 0x30...0x37:
-                var value = 0
-                var digits = 0
-                while i < bytes.count, digits < 3, bytes[i] >= 0x30, bytes[i] <= 0x37 {
-                    value = value * 8 + Int(bytes[i] - 0x30)
-                    i += 1
-                    digits += 1
-                }
-                out.append(UInt8(truncatingIfNeeded: value))
-            default: throw FastExportError.malformed("an unknown escape in a quoted path")
-            }
+            i = try decodeEscape(bytes, at: i, into: &out)
         }
         throw FastExportError.malformed("an unterminated quoted path")
+    }
+
+    /// The byte each single-character escape stands for.
+    private static let simpleEscapes: [UInt8: UInt8] = [
+        0x6E: 0x0A, 0x74: 0x09, 0x61: 0x07, 0x62: 0x08, 0x66: 0x0C, 0x72: 0x0D, 0x76: 0x0B, 0x5C: 0x5C, 0x22: 0x22,
+    ]
+
+    /// Decodes the escape whose first byte (after the backslash) is at `i`, appending it to `out`.
+    /// - Returns: The index after the escape.
+    private static func decodeEscape(_ bytes: [UInt8], at start: Int, into out: inout [UInt8]) throws -> Int {
+        let e = bytes[start]
+        if let decoded = simpleEscapes[e] {
+            out.append(decoded)
+            return start + 1
+        }
+        guard (0x30...0x37).contains(e) else {
+            throw FastExportError.malformed("an unknown escape in a quoted path")
+        }
+        var i = start
+        var value = 0
+        var digits = 0
+        while i < bytes.count, digits < 3, bytes[i] >= 0x30, bytes[i] <= 0x37 {
+            value = value * 8 + Int(bytes[i] - 0x30)
+            i += 1
+            digits += 1
+        }
+        out.append(UInt8(truncatingIfNeeded: value))
+        return i
     }
 
     /// A path as the stream spells it: quoted when it has to be.
@@ -466,36 +474,45 @@ public final class FastExportWriter {
     /// Writes one command.
     public func write(_ event: FastExportEvent) throws {
         switch event {
-        case .blob(let blob):
-            line("blob")
-            if let mark = blob.mark { line("mark \(mark)") }
-            if let id = blob.originalID { line("original-oid \(id)") }
-            data(blob.data)
-        case .commit(let commit):
-            line("commit \(commit.ref)")
-            if let mark = commit.mark { line("mark \(mark)") }
-            if let id = commit.originalID { line("original-oid \(id)") }
-            if let author = commit.author { line("author ", bytes: author) }
-            line("committer ", bytes: commit.committer)
-            if let encoding = commit.encoding { line("encoding \(encoding)") }
-            data(commit.message)
-            if let from = commit.from { line("from \(from)") }
-            for merge in commit.merges { line("merge \(merge)") }
-            for change in commit.changes { write(change) }
-            line("")
-        case .tag(let tag):
-            line("tag \(tag.name)")
-            if let mark = tag.mark { line("mark \(mark)") }
-            if let from = tag.from { line("from \(from)") }
-            if let id = tag.originalID { line("original-oid \(id)") }
-            if let tagger = tag.tagger { line("tagger ", bytes: tagger) }
-            data(tag.message)
+        case .blob(let blob): writeBlob(blob)
+        case .commit(let commit): writeCommit(commit)
+        case .tag(let tag): writeTag(tag)
         case .reset(let reset):
             line("reset \(reset.ref)")
             if let from = reset.from { line("from \(from)") }
             line("")
         }
         if pending.count >= Self.flushThreshold { try flush() }
+    }
+
+    private func writeBlob(_ blob: FastExportBlob) {
+        line("blob")
+        if let mark = blob.mark { line("mark \(mark)") }
+        if let id = blob.originalID { line("original-oid \(id)") }
+        data(blob.data)
+    }
+
+    private func writeCommit(_ commit: FastExportCommit) {
+        line("commit \(commit.ref)")
+        if let mark = commit.mark { line("mark \(mark)") }
+        if let id = commit.originalID { line("original-oid \(id)") }
+        if let author = commit.author { line("author ", bytes: author) }
+        line("committer ", bytes: commit.committer)
+        if let encoding = commit.encoding { line("encoding \(encoding)") }
+        data(commit.message)
+        if let from = commit.from { line("from \(from)") }
+        for merge in commit.merges { line("merge \(merge)") }
+        for change in commit.changes { write(change) }
+        line("")
+    }
+
+    private func writeTag(_ tag: FastExportTag) {
+        line("tag \(tag.name)")
+        if let mark = tag.mark { line("mark \(mark)") }
+        if let from = tag.from { line("from \(from)") }
+        if let id = tag.originalID { line("original-oid \(id)") }
+        if let tagger = tag.tagger { line("tagger ", bytes: tagger) }
+        data(tag.message)
     }
 
     private func write(_ change: FastExportFileChange) {

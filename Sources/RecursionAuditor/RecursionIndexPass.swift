@@ -241,69 +241,11 @@ final class USRCallGraph: Sendable {
             }
         }
 
-        var index = 0
-        var sccStack: [Int] = []
-        var indices: [Int?] = Array(repeating: nil, count: count)
-        var lowlinks: [Int] = Array(repeating: 0, count: count)
-        var onStack: [Bool] = Array(repeating: false, count: count)
-        var result: [[String]] = []
-
         // Iterative Tarjan using an explicit work stack to avoid
         // stack overflow on deep graphs (e.g. 1000-node chains).
-        struct Frame {
-            let node: Int
-            var neighborIndex: Int
-            let parent: Int?
+        return IterativeTarjan.components(of: adjacency).map { component in
+            component.map { nodeArray[$0] }
         }
-
-        for startNode in 0..<count where indices[startNode] == nil {
-            var workStack = [Frame(node: startNode, neighborIndex: 0, parent: nil)]
-            indices[startNode] = index
-            lowlinks[startNode] = index
-            index += 1
-            sccStack.append(startNode)
-            onStack[startNode] = true
-
-            while let frame = workStack.last {
-                let v = frame.node
-                let neighbors = adjacency[v]
-
-                if frame.neighborIndex < neighbors.count {
-                    let w = neighbors[frame.neighborIndex]
-                    workStack[workStack.count - 1].neighborIndex += 1
-
-                    if indices[w] == nil {
-                        indices[w] = index
-                        lowlinks[w] = index
-                        index += 1
-                        sccStack.append(w)
-                        onStack[w] = true
-                        workStack.append(Frame(node: w, neighborIndex: 0, parent: v))
-                    } else if onStack[w] {
-                        if let wIdx = indices[w] {
-                            lowlinks[v] = min(lowlinks[v], wIdx)
-                        }
-                    }
-                } else {
-                    if let vIdx = indices[v], lowlinks[v] == vIdx {
-                        var component: [String] = []
-                        while true { // SAFETY: loop terminates when sccStack is empty or w == v
-                            guard let w = sccStack.popLast() else { break }
-                            onStack[w] = false
-                            component.append(nodeArray[w])
-                            if w == v { break }
-                        }
-                        result.append(component)
-                    }
-
-                    workStack.removeLast()
-                    if let parent = frame.parent {
-                        lowlinks[parent] = min(lowlinks[parent], lowlinks[v])
-                    }
-                }
-            }
-        }
-        return result
     }
 }
 
@@ -338,35 +280,7 @@ enum RecursionIndexPass {
             // .collated(…))` where `.collated` is an enum case — a distinction only
             // contextual type decides, which is why syntax deferred it here.
             if graph.componentHasCandidateExit(component, resolution: resolution) { continue }
-
-            let ruleId: String
-            // Error, for the same reason as the AST pass: an unbounded cycle is a crash on
-            // untrusted input, in the category this gate already treats as an error under
-            // `pointer-escape` and `gpu-safety`. A warning is a claim that the finding is
-            // optional, and in practice worse than optional — it competes for attention with
-            // whatever else the run is emitting.
-            let severity: Diagnostic.Severity = .error
-
-            if graph.isProtocolWitnessCycle(component) {
-                ruleId = "recursion.protocol-witness-cycle"
-            } else if graph.isCrossModule(component) {
-                ruleId = "recursion.cross-module-cycle"
-            } else {
-                ruleId = "recursion.mutual-cycle"
-            }
-
-            for usr in component {
-                guard let info = graph.symbolInfo(for: usr) else { continue }
-                diagnostics.append(Diagnostic(
-                    severity: severity,
-                    message: "function '\(info.displayName)' re-enters a \(ruleId == "recursion.cross-module-cycle" ? "cross-module " : ruleId == "recursion.protocol-witness-cycle" ? "protocol witness " : "")mutual recursion cycle with no bound. Recursion depth grows with input length, so input that is merely long — not malformed — overflows the stack. A stack overflow cannot be caught by the caller.",
-                    filePath: info.filePath,
-                    lineNumber: info.line,
-                    columnNumber: info.column,
-                    ruleId: ruleId,
-                    suggestedFix: "Bound the descent — a depth counter checked by a guard in the body of each participant — or make the cycle iterative. The guard must appear in the participant itself: a bound reached through a helper is not visible to a reader deciding whether this function terminates, and the check is for that reader. Choose the limit against the smallest stack the code can run on — a cooperative executor's thread is far smaller than the main thread's, so a bound verified in a scratch program can still overflow under a test runner."
-                ))
-            }
+            diagnostics.append(contentsOf: unboundedCycleDiagnostics(for: component, in: graph))
         }
 
         // Direct self-recursion. Tarjan reports it as a one-node component, which the
@@ -380,31 +294,82 @@ enum RecursionIndexPass {
         // reported in the vocabulary Pass 1 uses for the same defect, at the same
         // severity — a project's configured overrides keep meaning what they meant.
         for component in sccs where component.count == 1 {
-            guard let usr = component.first, graph.hasSelfEdge(usr) else { continue }
-            // Only judge code the AST pass read. A symbol it never analysed is generated —
-            // a macro's accessor, a synthesised conformance — and we have no body to say
-            // whether the recursion is bounded.
-            guard graph.wasAnalysed(usr) else { continue }
-            guard !graph.hasSelfBaseCase(usr) else { continue }
-            guard let info = graph.symbolInfo(for: usr) else { continue }
-            let rule = selfCallClassification(forSymbolName: info.displayName)
-            diagnostics.append(Diagnostic(
-                severity: rule.severity,
-                message: rule.message,
+            guard let usr = component.first,
+                  let diagnostic = selfRecursionDiagnostic(for: usr, in: graph) else { continue }
+            diagnostics.append(diagnostic)
+        }
+
+        diagnostics.sort(by: isOrderedByLocation)
+
+        return diagnostics
+    }
+
+    /// The rule a multi-member cycle is reported under, and the word the message uses for it.
+    private static func cycleRule(
+        for component: [String], in graph: USRCallGraph
+    ) -> (ruleId: String, qualifier: String) {
+        if graph.isProtocolWitnessCycle(component) {
+            return ("recursion.protocol-witness-cycle", "protocol witness ")
+        }
+        if graph.isCrossModule(component) {
+            return ("recursion.cross-module-cycle", "cross-module ")
+        }
+        return ("recursion.mutual-cycle", "")
+    }
+
+    /// One finding per participant of an unbounded cycle.
+    private static func unboundedCycleDiagnostics(
+        for component: [String], in graph: USRCallGraph
+    ) -> [Diagnostic] {
+        let rule = cycleRule(for: component, in: graph)
+        // Error, for the same reason as the AST pass: an unbounded cycle is a crash on
+        // untrusted input, in the category this gate already treats as an error under
+        // `pointer-escape` and `gpu-safety`. A warning is a claim that the finding is
+        // optional, and in practice worse than optional — it competes for attention with
+        // whatever else the run is emitting.
+        let severity: Diagnostic.Severity = .error
+
+        return component.compactMap { usr in
+            guard let info = graph.symbolInfo(for: usr) else { return nil }
+            return Diagnostic(
+                severity: severity,
+                message: "function '\(info.displayName)' re-enters a \(rule.qualifier)mutual recursion cycle with no bound. Recursion depth grows with input length, so input that is merely long — not malformed — overflows the stack. A stack overflow cannot be caught by the caller.",
                 filePath: info.filePath,
                 lineNumber: info.line,
                 columnNumber: info.column,
                 ruleId: rule.ruleId,
-                suggestedFix: rule.fix
-            ))
+                suggestedFix: "Bound the descent — a depth counter checked by a guard in the body of each participant — or make the cycle iterative. The guard must appear in the participant itself: a bound reached through a helper is not visible to a reader deciding whether this function terminates, and the check is for that reader. Choose the limit against the smallest stack the code can run on — a cooperative executor's thread is far smaller than the main thread's, so a bound verified in a scratch program can still overflow under a test runner."
+            )
         }
+    }
 
-        diagnostics.sort { lhs, rhs in
-            if (lhs.filePath ?? "") != (rhs.filePath ?? "") { return (lhs.filePath ?? "") < (rhs.filePath ?? "") }
-            return (lhs.lineNumber ?? 0) < (rhs.lineNumber ?? 0)
-        }
+    /// The finding for a one-node component that calls itself with no base case, or nil.
+    private static func selfRecursionDiagnostic(for usr: String, in graph: USRCallGraph) -> Diagnostic? {
+        guard graph.hasSelfEdge(usr) else { return nil }
+        // Only judge code the AST pass read. A symbol it never analysed is generated —
+        // a macro's accessor, a synthesised conformance — and we have no body to say
+        // whether the recursion is bounded.
+        guard graph.wasAnalysed(usr) else { return nil }
+        guard !graph.hasSelfBaseCase(usr) else { return nil }
+        guard let info = graph.symbolInfo(for: usr) else { return nil }
+        let rule = selfCallClassification(forSymbolName: info.displayName)
+        return Diagnostic(
+            severity: rule.severity,
+            message: rule.message,
+            filePath: info.filePath,
+            lineNumber: info.line,
+            columnNumber: info.column,
+            ruleId: rule.ruleId,
+            suggestedFix: rule.fix
+        )
+    }
 
-        return diagnostics
+    /// Orders findings by file path, then by line.
+    private static func isOrderedByLocation(_ lhs: Diagnostic, _ rhs: Diagnostic) -> Bool {
+        let lhsPath = lhs.filePath ?? ""
+        let rhsPath = rhs.filePath ?? ""
+        if lhsPath != rhsPath { return lhsPath < rhsPath }
+        return (lhs.lineNumber ?? 0) < (rhs.lineNumber ?? 0)
     }
 
     /// Returns a skip diagnostic when the index store is not available.
@@ -594,104 +559,27 @@ enum RecursionIndexPass {
         analysedSites: Set<DeclarationSite>,
         candidateSites: [DeclarationSite: [CandidateBaseCase]] = [:]
     ) throws -> Result {
-        let db = session.db
-        let graph = USRCallGraph()
-
-        var pathCache: [String: String] = [:]
-        func canonicalize(_ path: String) -> String {
-            if let cached = pathCache[path] { return cached }
-            let resolved = URL(fileURLWithPath: path).resolvingSymlinksInPath().path
-            pathCache[path] = resolved
-            return resolved
-        }
-
-        let canonicalSwiftFiles = Set(swiftFiles.map { canonicalize($0) })
-        var matchedBaseCases = 0
-        var coveredFiles: Set<String> = []
-        var resolution = SymbolResolution()
-
+        let builder = GraphBuilder(
+            db: session.db,
+            swiftFiles: swiftFiles,
+            sites: PassOneSites(
+                baseCase: baseCaseSites,
+                selfBaseCase: selfBaseCaseSites,
+                analysed: analysedSites,
+                candidates: candidateSites
+            )
+        )
         for file in swiftFiles {
-            let canonical = canonicalize(file)
-            let symbols = db.symbols(inFilePath: canonical)
-
-            // Every occurrence in this file, of every kind — not just the callables the
-            // graph admits. The names inside a candidate `return` are exactly the ones
-            // that resolve to non-callables: an enum case, an initializer. Restricting
-            // this to graph nodes would make those positions unresolvable, which reads
-            // as "stays in the cycle" and silently disables the whole mechanism.
-            if !symbols.isEmpty {
-                for occurrence in db.symbolOccurrences(inFilePath: canonical) {
-                    resolution.record(
-                        FilePosition(
-                            path: canonical,
-                            line: occurrence.location.line,
-                            column: occurrence.location.utf8Column),
-                        usr: occurrence.symbol.usr)
-                }
-            }
-
-            for symbol in symbols {
-                guard isCallable(symbol) else { continue }
-                let usr = symbol.usr
-
-                let defOccs = db.occurrences(ofUSR: usr, roles: [.definition])
-                guard let def = defOccs.first(where: { canonicalSwiftFiles.contains(canonicalize($0.location.path)) }) ?? defOccs.first else {
-                    continue
-                }
-
-                let defFile = canonicalize(def.location.path)
-                let moduleName = def.location.moduleName
-
-                graph.addNode(usr)
-                graph.setModuleName(usr, module: moduleName)
-                graph.setSymbolInfo(usr, info: SymbolInfo(
-                    displayName: symbol.name,
-                    filePath: defFile,
-                    line: def.location.line,
-                    column: def.location.utf8Column,
-                    moduleName: moduleName
-                ))
-
-                let defRoles = defOccs.flatMap { $0.relations }
-                let isWitness = defRoles.contains { $0.roles.contains(.overrideOf) }
-                if isWitness {
-                    graph.markAsProtocolWitness(usr)
-                }
-
-                coveredFiles.insert(defFile)
-                let site = DeclarationSite(path: defFile, name: normalizedSymbolName(symbol.name))
-                if baseCaseSites.contains(site) {
-                    matchedBaseCases += 1
-                    graph.markHasBaseCase(usr)
-                }
-                if selfBaseCaseSites.contains(site) {
-                    graph.markHasSelfBaseCase(usr)
-                }
-                if analysedSites.contains(site) {
-                    graph.markAnalysed(usr)
-                }
-                if let candidates = candidateSites[site] {
-                    graph.setCandidateBaseCases(usr, candidates)
-                }
-
-                let refs = db.occurrences(ofUSR: usr, roles: [.reference, .call])
-                for ref in refs {
-                    let refFile = canonicalize(ref.location.path)
-                    guard canonicalSwiftFiles.contains(refFile) else { continue }
-
-                    for rel in ref.relations where rel.roles.contains(.calledBy) || rel.roles.contains(.containedBy) {
-                        graph.addEdge(from: rel.symbol.usr, to: usr)
-                    }
-                }
-            }
+            builder.ingest(file: file)
         }
+        let coveredFiles = builder.coveredFiles
 
         // The base-case knowledge now comes from the AST pass rather than from a text
         // scan of the source. The scan this replaces looked for the literal "guard " in
         // brace-counted body text, so it saw only one of the shapes that bound a cycle —
         // a bare `return`, or a `return` of anything that is not a call, were invisible
         // to it, and every cycle containing one was reported as unbounded.
-        let diagnostics0 = generateDiagnostics(from: graph, resolution: resolution)
+        let diagnostics0 = generateDiagnostics(from: builder.graph, resolution: builder.resolution)
         var diagnostics = diagnostics0
         if coveredFiles.isEmpty {
             // A store can be *fresh* and still useless. bitchat's holds 140 units, all
@@ -708,11 +596,134 @@ enum RecursionIndexPass {
         } else {
             diagnostics.append(Diagnostic(
                 severity: .note,
-                message: "recursion index pass: \(coveredFiles.count) files indexed; marked \(matchedBaseCases) definitions as bounded, from \(baseCaseSites.count) base cases the AST pass found. One site can match several definitions (generic specialisations, witnesses), so the second number is not an upper bound on the first.",
+                message: "recursion index pass: \(coveredFiles.count) files indexed; marked \(builder.matchedBaseCases) definitions as bounded, from \(baseCaseSites.count) base cases the AST pass found. One site can match several definitions (generic specialisations, witnesses), so the second number is not an upper bound on the first.",
                 ruleId: "recursion.index_pass.base_case_coverage"
             ))
         }
         return Result(diagnostics: diagnostics, coveredFiles: coveredFiles)
+    }
+
+    /// The four site sets the AST pass hands to this one, joined against each definition.
+    private struct PassOneSites {
+        let baseCase: Set<DeclarationSite>
+        let selfBaseCase: Set<DeclarationSite>
+        let analysed: Set<DeclarationSite>
+        let candidates: [DeclarationSite: [CandidateBaseCase]]
+    }
+
+    /// Builds the USR call graph and the symbol resolution from the index, one file at a time.
+    private final class GraphBuilder {
+        let graph = USRCallGraph()
+        private(set) var resolution = SymbolResolution()
+        private(set) var coveredFiles: Set<String> = []
+        private(set) var matchedBaseCases = 0
+
+        private let db: IndexStoreDB
+        private let sites: PassOneSites
+        private var pathCache: [String: String] = [:]
+        private var canonicalSwiftFiles: Set<String> = []
+
+        init(db: IndexStoreDB, swiftFiles: [String], sites: PassOneSites) {
+            self.db = db
+            self.sites = sites
+            self.canonicalSwiftFiles = Set(swiftFiles.map { canonicalize($0) })
+        }
+
+        private func canonicalize(_ path: String) -> String {
+            if let cached = pathCache[path] { return cached }
+            let resolved = URL(fileURLWithPath: path).resolvingSymlinksInPath().path
+            pathCache[path] = resolved
+            return resolved
+        }
+
+        func ingest(file: String) {
+            let canonical = canonicalize(file)
+            let symbols = db.symbols(inFilePath: canonical)
+
+            // Every occurrence in this file, of every kind — not just the callables the
+            // graph admits. The names inside a candidate `return` are exactly the ones
+            // that resolve to non-callables: an enum case, an initializer. Restricting
+            // this to graph nodes would make those positions unresolvable, which reads
+            // as "stays in the cycle" and silently disables the whole mechanism.
+            if !symbols.isEmpty {
+                recordOccurrences(inFile: canonical)
+            }
+
+            for symbol in symbols where RecursionIndexPass.isCallable(symbol) {
+                addCallable(symbol)
+            }
+        }
+
+        private func recordOccurrences(inFile canonical: String) {
+            for occurrence in db.symbolOccurrences(inFilePath: canonical) {
+                resolution.record(
+                    FilePosition(
+                        path: canonical,
+                        line: occurrence.location.line,
+                        column: occurrence.location.utf8Column),
+                    usr: occurrence.symbol.usr)
+            }
+        }
+
+        private func addCallable(_ symbol: Symbol) {
+            let usr = symbol.usr
+
+            let defOccs = db.occurrences(ofUSR: usr, roles: [.definition])
+            guard let def = defOccs.first(where: { canonicalSwiftFiles.contains(canonicalize($0.location.path)) }) ?? defOccs.first else {
+                return
+            }
+
+            let defFile = canonicalize(def.location.path)
+            let moduleName = def.location.moduleName
+
+            graph.addNode(usr)
+            graph.setModuleName(usr, module: moduleName)
+            graph.setSymbolInfo(usr, info: SymbolInfo(
+                displayName: symbol.name,
+                filePath: defFile,
+                line: def.location.line,
+                column: def.location.utf8Column,
+                moduleName: moduleName
+            ))
+
+            let defRoles = defOccs.flatMap { $0.relations }
+            let isWitness = defRoles.contains { $0.roles.contains(.overrideOf) }
+            if isWitness {
+                graph.markAsProtocolWitness(usr)
+            }
+
+            coveredFiles.insert(defFile)
+            markSites(usr, at: DeclarationSite(path: defFile, name: normalizedSymbolName(symbol.name)))
+            addCallEdges(to: usr)
+        }
+
+        private func markSites(_ usr: String, at site: DeclarationSite) {
+            if sites.baseCase.contains(site) {
+                matchedBaseCases += 1
+                graph.markHasBaseCase(usr)
+            }
+            if sites.selfBaseCase.contains(site) {
+                graph.markHasSelfBaseCase(usr)
+            }
+            if sites.analysed.contains(site) {
+                graph.markAnalysed(usr)
+            }
+            if let candidates = sites.candidates[site] {
+                graph.setCandidateBaseCases(usr, candidates)
+            }
+        }
+
+        private func addCallEdges(to usr: String) {
+            let refs = db.occurrences(ofUSR: usr, roles: [.reference, .call])
+            for ref in refs {
+                let refFile = canonicalize(ref.location.path)
+                guard canonicalSwiftFiles.contains(refFile) else { continue }
+
+                for rel in ref.relations where rel.roles.contains(.calledBy) || rel.roles.contains(.containedBy) {
+                    graph.addEdge(from: rel.symbol.usr, to: usr)
+                }
+            }
+        }
     }
 
     private static func isCallable(_ symbol: Symbol) -> Bool {

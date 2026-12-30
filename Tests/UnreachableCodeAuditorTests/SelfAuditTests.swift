@@ -42,13 +42,13 @@ struct SelfAuditTests {
             allDiagnostics.append(contentsOf: result.diagnostics)
         }
 
-        if !allDiagnostics.isEmpty {
-            for d in allDiagnostics {
-                Issue.record(
-                    "Self-audit found dead code: \(d.filePath ?? "?"):\(d.lineNumber ?? 0) [\(d.severity.rawValue)] \(d.ruleId ?? "?"): \(d.message)"
-                )
-            }
+        for d in allDiagnostics {
+            Issue.record(Comment(rawValue: Self.describe(d)))
         }
         #expect(allDiagnostics.isEmpty)
+    }
+
+    private static func describe(_ d: Diagnostic) -> String {
+        "Self-audit found dead code: \(d.filePath ?? "?"):\(d.lineNumber ?? 0) [\(d.severity.rawValue)] \(d.ruleId ?? "?"): \(d.message)"
     }
 }

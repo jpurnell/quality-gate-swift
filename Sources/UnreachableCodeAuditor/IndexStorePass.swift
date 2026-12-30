@@ -47,14 +47,7 @@ struct IndexStorePass {
     static func runRecordingMarkers(
         inputs: Inputs
     ) async throws -> (diagnostics: [Diagnostic], overrides: [DiagnosticOverride]) {
-        var liveRooted: [(file: String, line: Int)] = []
-        var pathCache: [String: String] = [:]
-        func canonicalize(_ path: String) -> String {
-            if let cached = pathCache[path] { return cached }
-            let resolved = URL(fileURLWithPath: path).resolvingSymlinksInPath().path
-            pathCache[path] = resolved
-            return resolved
-        }
+        let canonicalize = PathCanonicalizer()
 
         // The shared session, not a private throwaway database: this pass used to build
         // its own temp-directory IndexStoreDB, which re-ingested every unit record on
@@ -63,49 +56,106 @@ struct IndexStorePass {
         // `IngestionIsNotAnalysis.md` measured and removed.
         let session = try await SharedIndexStore.session(
             storePath: inputs.indexStorePath, libPath: inputs.libIndexStoreDylib)
-        let db = session.db
 
-        // -- Pre-pass: gather syntactic facts for every source file under
-        // the project root (recursively, skipping build/dependency dirs).
-        var liveness = LivenessIndex()
-        let rawSwiftFiles = SourceWalker.swiftFiles(
-            under: inputs.rootURL,
+        let run = Run(inputs: inputs, session: session, canonicalize: canonicalize)
+        run.collectDefinitions()
+        run.indexSites()
+        run.seedRoots()
+        run.buildEdges()
+        let live = Self.reachableSites(from: run.roots.compactMap { run.siteOf[$0] }, edges: run.edges)
+        run.judgeUnreachable(live: live)
+
+        let diagnostics = Self.finalized(
+            run.diagnostics, mismatches: run.sourceMismatches,
+            noSymbols: run.defs.isEmpty && !run.swiftFiles.isEmpty,
             excludePatterns: inputs.excludePatterns)
-        let swiftFiles = rawSwiftFiles.map { canonicalize($0) }
-        for (idx, file) in swiftFiles.enumerated() {
-            let rawFile = rawSwiftFiles[idx]
+        let overrides = Self.markerOverrides(
+            run.liveRooted, liveness: run.liveness, excludePatterns: inputs.excludePatterns)
+        return (diagnostics, overrides)
+    }
+
+    /// Memoised symlink resolution, so every path the pass compares is in one form.
+    private final class PathCanonicalizer {
+        private var cache: [String: String] = [:]
+
+        func callAsFunction(_ path: String) -> String {
+            if let cached = cache[path] { return cached }
+            let resolved = URL(fileURLWithPath: path).resolvingSymlinksInPath().path
+            cache[path] = resolved
+            return resolved
+        }
+    }
+
+    /// One checkable definition, keyed by USR in `Run.defs`.
+    private struct DefRecord {
+        var symbol: Symbol
+        var defFile: String
+        var defLine: Int
+        var defColumn: Int
+        var fact: DeclFact?
+        var moduleName: String
+        var targetType: String
+    }
+
+    /// The state of one run of the pass, advanced phase by phase.
+    private final class Run {
+        let inputs: Inputs
+        let db: IndexStoreDB
+        let canonicalize: PathCanonicalizer
+        let rawSwiftFiles: [String]
+        let swiftFiles: [String]
+        var liveness = LivenessIndex()
+        var copies: DeclarationCopies
+        let sharedSources: Set<String>?
+
+        var defs: [String: DefRecord] = [:]
+        var siteOf: [String: String] = [:]
+        var usrsAt: [String: [String]] = [:]
+        var roots = Set<String>()
+        var liveRooted: [(file: String, line: Int)] = []
+        var edges: [String: Set<String>] = [:]
+        var diagnostics: [Diagnostic] = []
+        var sourceMismatches: [(name: String, file: String, line: Int)] = []
+
+        /// Pre-pass: gathers syntactic facts for every source file under the project root
+        /// (recursively, skipping build/dependency dirs).
+        init(inputs: Inputs, session: IndexStoreSession, canonicalize: PathCanonicalizer) {
+            self.inputs = inputs
+            self.db = session.db
+            self.canonicalize = canonicalize
+            let rawSwiftFiles = SourceWalker.swiftFiles(
+                under: inputs.rootURL,
+                excludePatterns: inputs.excludePatterns)
+            self.rawSwiftFiles = rawSwiftFiles
+            self.swiftFiles = rawSwiftFiles.map { canonicalize($0) }
+            // `symbols(inFilePath:)` answers from one compilation of the file. A file compiled
+            // into several modules — a target per platform — has a compilation per module, and
+            // each defines its own copy of every declaration under its own USR. The copies the
+            // answer leaves out, and every reference made only by their module, would otherwise
+            // be invisible; which module is seen is decided by the hash of the unit's name. Only
+            // a file compiled into more than one module has copies to find. Without a census
+            // that is not known, so every file is searched.
+            self.copies = DeclarationCopies(db: session.db, canonicalize: { canonicalize($0) })
+            self.sharedSources = session.unitCensus.map {
+                Set($0.sourcesInSeveralModules.map { canonicalize($0) })
+            }
+            for (idx, file) in swiftFiles.enumerated() {
+                ingestSource(file: file, rawFile: rawSwiftFiles[idx])
+            }
+        }
+
+        private func ingestSource(file: String, rawFile: String) {
             let src: String
             do {
                 src = try String(contentsOfFile: rawFile, encoding: .utf8)
             } catch {
-                logger.warning("Skipping unreadable source file \(rawFile, privacy: .public): \(error.localizedDescription, privacy: .public)")
-                continue
+                IndexStorePass.logger.warning("Skipping unreadable source file \(rawFile, privacy: .public): \(error.localizedDescription, privacy: .public)")
+                return
             }
             liveness.ingest(file: file, source: src)
         }
 
-        // -- Pass 1: collect every checkable definition keyed by USR.
-        struct DefRecord {
-            var symbol: Symbol
-            var defFile: String
-            var defLine: Int
-            var defColumn: Int
-            var fact: DeclFact?
-            var moduleName: String
-            var targetType: String
-        }
-        var defs: [String: DefRecord] = [:]
-
-        // `symbols(inFilePath:)` answers from one compilation of the file. A file compiled
-        // into several modules — a target per platform — has a compilation per module, and
-        // each defines its own copy of every declaration under its own USR. The copies the
-        // answer leaves out, and every reference made only by their module, would otherwise be
-        // invisible; which module is seen is decided by the hash of the unit's name. Only a
-        // file compiled into more than one module has copies to find. Without a census that is
-        // not known, so every file is searched.
-        var copies = DeclarationCopies(db: db, canonicalize: canonicalize)
-        let sharedSources = session.unitCensus.map { Set($0.sourcesInSeveralModules.map(canonicalize)) }
-        func allSymbols(at idx: Int, _ file: String) -> [Symbol] {
+        private func allSymbols(at idx: Int, _ file: String) -> [Symbol] {
             let rawFile = rawSwiftFiles[idx]
             var symbols = db.symbols(inFilePath: file)
             if symbols.isEmpty && rawFile != file {
@@ -115,87 +165,80 @@ struct IndexStorePass {
             return symbols.flatMap { [$0] + copies.of($0) }
         }
 
-        for (idx, file) in swiftFiles.enumerated() {
-            for symbol in allSymbols(at: idx, file) {
-                guard Self.isCheckable(symbol) else { continue }
-                if defs[symbol.usr] != nil { continue }
-                let defOccs = db.occurrences(ofUSR: symbol.usr, roles: [.definition])
-                // Prefer the occurrence the current source agrees with. More than one unit can
-                // define a symbol in this file, and they need not agree on the line: taking
-                // whichever came first anchored a live symbol to the line it had in an older
-                // compilation, where the declaration fact belongs to something else.
-                let inThisFile = defOccs.filter { canonicalize($0.location.path) == file }
-                let agreeing = inThisFile.first { occ in
-                    IndexedDeclaration.appears(
-                        indexedName: symbol.name,
-                        inSourceLine: liveness.lineText(file: file, line: occ.location.line))
+        /// Pass 1: collects every checkable definition keyed by USR.
+        func collectDefinitions() {
+            for (idx, file) in swiftFiles.enumerated() {
+                for symbol in allSymbols(at: idx, file)
+                where IndexStorePass.isCheckable(symbol) && defs[symbol.usr] == nil {
+                    if let record = definitionRecord(of: symbol, in: file) {
+                        defs[symbol.usr] = record
+                    }
                 }
-                guard let def = agreeing ?? inThisFile.first ?? defOccs.first else {
-                    continue
-                }
-                let defFile = canonicalize(def.location.path)
-                let defLine = def.location.line
-                let moduleName = def.location.moduleName
-                defs[symbol.usr] = DefRecord(
-                    symbol: symbol,
-                    defFile: defFile,
-                    defLine: defLine,
-                    defColumn: def.location.utf8Column,
-                    fact: liveness.fact(file: defFile, line: defLine),
-                    moduleName: moduleName,
-                    targetType: inputs.targetType(forModule: moduleName)
-                )
             }
         }
 
-        // A source compiled into several modules — one target per platform, sharing files —
-        // defines each of its declarations once per module, under a USR per module, and each
-        // module's references reach only its own copy. What is reachable is the declaration,
-        // not the copy: a call only one target compiles (a file the others leave out, a branch
-        // of `#if os(…)`) keeps it live. So the walk below runs over declaration sites, and a
-        // finding is emitted once per site.
-        var siteOf: [String: String] = [:]
-        var usrsAt: [String: [String]] = [:]
-        for (usr, rec) in defs {
-            let site = Self.site(file: rec.defFile, line: rec.defLine, column: rec.defColumn)
-            siteOf[usr] = site
-            usrsAt[site, default: []].append(usr)
+        private func definitionRecord(of symbol: Symbol, in file: String) -> DefRecord? {
+            let defOccs = db.occurrences(ofUSR: symbol.usr, roles: [.definition])
+            // Prefer the occurrence the current source agrees with. More than one unit can
+            // define a symbol in this file, and they need not agree on the line: taking
+            // whichever came first anchored a live symbol to the line it had in an older
+            // compilation, where the declaration fact belongs to something else.
+            let inThisFile = defOccs.filter { canonicalize($0.location.path) == file }
+            let agreeing = inThisFile.first { occ in
+                IndexedDeclaration.appears(
+                    indexedName: symbol.name,
+                    inSourceLine: liveness.lineText(file: file, line: occ.location.line))
+            }
+            guard let def = agreeing ?? inThisFile.first ?? defOccs.first else {
+                return nil
+            }
+            let defFile = canonicalize(def.location.path)
+            let defLine = def.location.line
+            let moduleName = def.location.moduleName
+            return DefRecord(
+                symbol: symbol,
+                defFile: defFile,
+                defLine: defLine,
+                defColumn: def.location.utf8Column,
+                fact: liveness.fact(file: defFile, line: defLine),
+                moduleName: moduleName,
+                targetType: inputs.targetType(forModule: moduleName)
+            )
         }
 
-        // -- Pass 2: identify root USRs (the live set's seed).
-        var roots = Set<String>()
-        let allRoles = SymbolRole(rawValue: ~0)
+        /// Keys every definition by its declaration site.
+        ///
+        /// A source compiled into several modules — one target per platform, sharing files —
+        /// defines each of its declarations once per module, under a USR per module, and each
+        /// module's references reach only its own copy. What is reachable is the declaration,
+        /// not the copy: a call only one target compiles (a file the others leave out, a branch
+        /// of `#if os(…)`) keeps it live. So the walk runs over declaration sites, and a
+        /// finding is emitted once per site.
+        func indexSites() {
+            for (usr, rec) in defs {
+                let site = IndexStorePass.site(file: rec.defFile, line: rec.defLine, column: rec.defColumn)
+                siteOf[usr] = site
+                usrsAt[site, default: []].append(usr)
+            }
+        }
 
-        for (usr, rec) in defs {
-            // unitTest property → root.
-            if rec.symbol.properties.contains(.unitTest) { roots.insert(usr); continue }
-            // Test target symbols → roots (test runner is the entry point).
-            if rec.targetType == "test" { roots.insert(usr); continue }
+        /// Pass 2: identifies root USRs (the live set's seed).
+        func seedRoots() {
+            for (usr, rec) in defs where isRoot(usr: usr, rec) {
+                roots.insert(usr)
+            }
+        }
+
+        private func isRoot(usr: String, _ rec: DefRecord) -> Bool {
+            // unitTest property → root. Test target symbols → roots (test runner is the
+            // entry point).
+            if rec.symbol.properties.contains(.unitTest) || rec.targetType == "test" { return true }
             // // LIVE: exemption → root.
             if liveness.hasLiveExemption(file: rec.defFile, line: rec.defLine) {
                 liveRooted.append((rec.defFile, rec.defLine))
-                roots.insert(usr); continue
+                return true
             }
-            // @objc / @IBAction / @_cdecl / @_silgen_name → root.
-            if rec.fact?.isObjC == true { roots.insert(usr); continue }
-            // @main type / member → root.
-            if rec.fact?.isMainAttr == true { roots.insert(usr); continue }
-            // Public/open in library product → API surface → root.
-            if (rec.fact?.isPublic == true) && rec.targetType == "library" {
-                roots.insert(usr); continue
-            }
-            // Initializers: kept alive whenever the type itself is reachable;
-            // we cannot model that precisely yet, so treat as roots.
-            if rec.fact?.isInit == true { roots.insert(usr); continue }
-            // Cases of `enum X: CodingKey` (or named `CodingKeys`) are
-            // referenced only by synthesized Codable machinery — root.
-            if rec.fact?.isCodingKey == true { roots.insert(usr); continue }
-            // SwiftUI property wrapper — reachable from SwiftUI's rendering
-            // pipeline (@State, @Binding, @Published, @Environment, etc.).
-            if rec.fact?.isSwiftUIWired == true { roots.insert(usr); continue }
-            // Member of a SwiftUI View/Scene/App/Widget type — rendered by
-            // the framework, so all stored properties and methods are live.
-            if rec.fact?.isSwiftUIViewMember == true { roots.insert(usr); continue }
+            if IndexStorePass.hasRootingFact(rec) { return true }
             // v6: protocol-witness allow-list. Combines:
             //   1. The hand-curated set (operators, conventional names
             //      like `body` that aren't universally requirements).
@@ -204,125 +247,110 @@ struct IndexStorePass {
             //      AppKit, Combine, SwiftData, Observation, …).
             // The generated set is updated by `scripts/regenerate-witnesses.sh`
             // and refreshes automatically when Apple ships a new SDK.
-            if WellKnownWitnesses.all.contains(rec.symbol.name) {
-                roots.insert(usr); continue
-            }
-            // Witness fallback: any def whose own relations include
-            // `.overrideOf` (protocol requirement) is treated as a root.
-            // This handles the user-defined protocol case (where the
-            // index *does* record the relation correctly); cross-module
-            // stdlib/SwiftUI conformances need the allow-list above.
+            if WellKnownWitnesses.all.contains(rec.symbol.name) { return true }
+            return isWitness(usr)
+        }
+
+        /// Witness fallback: any def whose own relations include `.overrideOf` (protocol
+        /// requirement) is treated as a root. This handles the user-defined protocol case
+        /// (where the index *does* record the relation correctly); cross-module
+        /// stdlib/SwiftUI conformances need the allow-list.
+        private func isWitness(_ usr: String) -> Bool {
             let defOccs = db.occurrences(
                 ofUSR: usr,
                 roles: [.definition, .declaration]
             )
-            let isWitness = defOccs.contains { occ in
+            return defOccs.contains { occ in
                 occ.relations.contains { rel in
                     rel.roles.contains(.overrideOf) || rel.roles.contains(.baseOf)
                 }
             }
-            if isWitness { roots.insert(usr); continue }
-        }
-        _ = allRoles  // (kept for potential future use)
-
-        // -- Pass 3: build the call/reference graph.
-        // Edge convention: caller-USR → callee-USR.
-        //
-        // We compute the enclosing decl of a reference *lexically* via
-        // SwiftSyntax (Liveness.enclosingDeclNameLine) instead of relying
-        // on IndexStoreDB's `.containedBy` / `.calledBy` relations, which
-        // are unreliable for many Swift constructs (static method calls,
-        // stored-property reads, generics, etc).
-        //
-        // Top-level references in main.swift have no enclosing decl; we
-        // promote their callees to roots directly.
-        var edges: [String: Set<String>] = [:]
-
-        // (file, defLine) → declaration sites — used to map an enclosing-decl
-        // name line back to the declarations written there.
-        var sitesByLocation: [String: [Int: Set<String>]] = [:]
-        for (usr, rec) in defs {
-            if let site = siteOf[usr] {
-                sitesByLocation[rec.defFile, default: [:]][rec.defLine, default: []].insert(site)
-            }
         }
 
-        for (idx, file) in swiftFiles.enumerated() {
-            for symbol in allSymbols(at: idx, file) {
-                let occs = db.occurrences(
-                    ofUSR: symbol.usr,
-                    roles: [.reference, .call, .read, .write]
-                )
-                // A callee that is not a checkable definition has no site and no outgoing
-                // edges, so it contributes nothing to the walk.
-                guard let calleeSite = siteOf[symbol.usr] else { continue }
-                for occ in occs where canonicalize(occ.location.path) == file {
-                    let refLine = occ.location.line
-                    if let enclosingLine = liveness.enclosingDeclNameLine(file: file, line: refLine),
-                       let callerSites = sitesByLocation[file]?[enclosingLine] {
-                        for callerSite in callerSites {
-                            edges[callerSite, default: []].insert(calleeSite)
-                        }
-                    } else {
-                        // No enclosing decl — top-level statement. main.swift
-                        // (or any other top-level script) seeds roots.
-                        if (file as NSString).lastPathComponent == "main.swift" {
-                            roots.insert(symbol.usr)
-                        }
+        /// Pass 3: builds the call/reference graph.
+        ///
+        /// Edge convention: caller site → callee site.
+        ///
+        /// We compute the enclosing decl of a reference *lexically* via SwiftSyntax
+        /// (Liveness.enclosingDeclNameLine) instead of relying on IndexStoreDB's
+        /// `.containedBy` / `.calledBy` relations, which are unreliable for many Swift
+        /// constructs (static method calls, stored-property reads, generics, etc).
+        ///
+        /// Top-level references in main.swift have no enclosing decl; we promote their
+        /// callees to roots directly.
+        func buildEdges() {
+            let sitesByLocation = sitesByDefinitionLocation()
+            for (idx, file) in swiftFiles.enumerated() {
+                for symbol in allSymbols(at: idx, file) {
+                    let occs = db.occurrences(
+                        ofUSR: symbol.usr,
+                        roles: [.reference, .call, .read, .write]
+                    )
+                    // A callee that is not a checkable definition has no site and no outgoing
+                    // edges, so it contributes nothing to the walk.
+                    guard let calleeSite = siteOf[symbol.usr] else { continue }
+                    for occ in occs where canonicalize(occ.location.path) == file {
+                        addEdges(
+                            toSite: calleeSite, usr: symbol.usr, file: file,
+                            refLine: occ.location.line, sitesByLocation: sitesByLocation)
                     }
                 }
             }
         }
 
-        // -- Pass 4: BFS the live set of declaration sites from the roots.
-        var live = Set<String>()
-        var queue = roots.compactMap { siteOf[$0] }
-        while let cur = queue.popLast() {
-            if !live.insert(cur).inserted { continue }
-            if let outs = edges[cur] {
-                for callee in outs where !live.contains(callee) {
-                    queue.append(callee)
+        /// (file, defLine) → declaration sites — used to map an enclosing-decl name line back
+        /// to the declarations written there.
+        private func sitesByDefinitionLocation() -> [String: [Int: Set<String>]] {
+            var sitesByLocation: [String: [Int: Set<String>]] = [:]
+            for (usr, rec) in defs {
+                if let site = siteOf[usr] {
+                    sitesByLocation[rec.defFile, default: [:]][rec.defLine, default: []].insert(site)
                 }
+            }
+            return sitesByLocation
+        }
+
+        private func addEdges(
+            toSite calleeSite: String, usr: String, file: String, refLine: Int,
+            sitesByLocation: [String: [Int: Set<String>]]
+        ) {
+            guard let enclosingLine = liveness.enclosingDeclNameLine(file: file, line: refLine),
+                  let callerSites = sitesByLocation[file]?[enclosingLine] else {
+                // No enclosing decl — top-level statement. main.swift
+                // (or any other top-level script) seeds roots.
+                if (file as NSString).lastPathComponent == "main.swift" {
+                    roots.insert(usr)
+                }
+                return
+            }
+            for callerSite in callerSites {
+                edges[callerSite, default: []].insert(calleeSite)
             }
         }
 
-        // -- Pass 5: emit diagnostics.
-        //
-        // Conservative final filter (v3.1): a symbol is flagged only when
-        // BOTH the BFS reachability pass and the v2-style "incoming refs"
-        // pass agree that it is dead. This eliminates false positives that
-        // occur when our call graph misses an edge (path-canonicalization
-        // mismatches between SwiftSyntax and IndexStoreDB, generic methods,
-        // closures, computed-property accessors, etc.) at the cost of
-        // losing dead-chain detection — every link of an `A→B→C` chain
-        // would still have to have zero refs to be flagged.
-        var diagnostics: [Diagnostic] = []
-        var sourceMismatches: [(name: String, file: String, line: Int)] = []
-        var judgedSites = Set<String>()
-        for (usr, rec) in defs {
-            guard let site = siteOf[usr], !live.contains(site) else { continue }
-            // One verdict per declaration, however many modules compiled it.
-            guard judgedSites.insert(site).inserted else { continue }
-            if rec.targetType == "test" { continue }
-            // v5: skip names that match a macro-generated pattern (silent
-            // — these can't be user-written and we have nothing to flag).
-            if Self.looksMacroGenerated(rec.symbol.name) { continue }
-            // Empty-name symbols come from anonymous things we can't act on.
-            if rec.symbol.name.isEmpty { continue }
-            // Fallback: if we still don't have a SwiftSyntax decl at the
-            // reported line, the symbol is probably compiler-synthesized
-            // by a path our visitor doesn't yet handle. Skip rather than
-            // emit a false positive — but the looksMacroGenerated rule
-            // above is the preferred filter.
-            if rec.fact == nil { continue }
-            // Every module's copy of the declaration: a reference to any of them counts.
-            let refs = (usrsAt[site] ?? [usr]).flatMap { copy in
-                db.occurrences(ofUSR: copy, roles: [.reference, .call, .read, .write])
+        /// Pass 5: judges every declaration site the walk did not reach.
+        ///
+        /// Conservative final filter (v3.1): a symbol is flagged only when
+        /// BOTH the BFS reachability pass and the v2-style "incoming refs"
+        /// pass agree that it is dead. This eliminates false positives that
+        /// occur when our call graph misses an edge (path-canonicalization
+        /// mismatches between SwiftSyntax and IndexStoreDB, generic methods,
+        /// closures, computed-property accessors, etc.) at the cost of
+        /// losing dead-chain detection — every link of an `A→B→C` chain
+        /// would still have to have zero refs to be flagged.
+        func judgeUnreachable(live: Set<String>) {
+            var judgedSites = Set<String>()
+            for (usr, rec) in defs {
+                guard let site = siteOf[usr], !live.contains(site) else { continue }
+                // One verdict per declaration, however many modules compiled it.
+                guard judgedSites.insert(site).inserted else { continue }
+                judge(usr: usr, rec, site: site)
             }
-            let externalRefs = refs.filter { occ in
-                !(canonicalize(occ.location.path) == rec.defFile && occ.location.line == rec.defLine)
-            }
-            if !externalRefs.isEmpty { continue }
+        }
+
+        private func judge(usr: String, _ rec: DefRecord, site: String) {
+            guard IndexStorePass.isReportable(rec) else { return }
+            guard !hasExternalReferences(usr: usr, rec, site: site) else { return }
             // The index says this symbol is defined at `defLine`. Before that becomes a
             // finding a reader will open the file for, the line has to still say so. A
             // declaration fact exists at this line — checked above — but a fact is keyed by
@@ -333,7 +361,7 @@ struct IndexStorePass {
                 inSourceLine: liveness.lineText(file: rec.defFile, line: rec.defLine)
             ) else {
                 sourceMismatches.append((rec.symbol.name, rec.defFile, rec.defLine))
-                continue
+                return
             }
             diagnostics.append(Diagnostic(
                 severity: .error,
@@ -346,11 +374,82 @@ struct IndexStorePass {
             ))
         }
 
-        if let note = Self.sourceMismatchNote(sourceMismatches) {
+        private func hasExternalReferences(usr: String, _ rec: DefRecord, site: String) -> Bool {
+            // Every module's copy of the declaration: a reference to any of them counts.
+            let refs = (usrsAt[site] ?? [usr]).flatMap { copy in
+                db.occurrences(ofUSR: copy, roles: [.reference, .call, .read, .write])
+            }
+            let externalRefs = refs.filter { occ in
+                !(canonicalize(occ.location.path) == rec.defFile && occ.location.line == rec.defLine)
+            }
+            return !externalRefs.isEmpty
+        }
+    }
+
+    /// Whether a declaration fact alone makes the definition a root.
+    private static func hasRootingFact(_ rec: DefRecord) -> Bool {
+        guard let fact = rec.fact else { return false }
+        // @objc / @IBAction / @_cdecl / @_silgen_name; @main type / member;
+        // public/open in a library product (API surface); initializers (kept alive
+        // whenever the type itself is reachable — not modelled precisely yet);
+        // cases of `enum X: CodingKey` (or named `CodingKeys`), referenced only by
+        // synthesized Codable machinery; SwiftUI property wrappers (@State, @Binding,
+        // @Published, @Environment, etc.); members of a SwiftUI View/Scene/App/Widget
+        // type, rendered by the framework.
+        return fact.isObjC
+            || fact.isMainAttr
+            || (fact.isPublic && rec.targetType == "library")
+            || fact.isInit
+            || fact.isCodingKey
+            || fact.isSwiftUIWired
+            || fact.isSwiftUIViewMember
+    }
+
+    /// Whether an unreached definition is one the pass may report.
+    private static func isReportable(_ rec: DefRecord) -> Bool {
+        if rec.targetType == "test" { return false }
+        // v5: skip names that match a macro-generated pattern (silent
+        // — these can't be user-written and we have nothing to flag).
+        if looksMacroGenerated(rec.symbol.name) { return false }
+        // Empty-name symbols come from anonymous things we can't act on.
+        if rec.symbol.name.isEmpty { return false }
+        // Fallback: if we still don't have a SwiftSyntax decl at the
+        // reported line, the symbol is probably compiler-synthesized
+        // by a path our visitor doesn't yet handle. Skip rather than
+        // emit a false positive — but the looksMacroGenerated rule
+        // above is the preferred filter.
+        return rec.fact != nil
+    }
+
+    /// Pass 4: BFS the live set of declaration sites from the roots.
+    private static func reachableSites(
+        from rootSites: [String], edges: [String: Set<String>]
+    ) -> Set<String> {
+        var live = Set<String>()
+        var queue = rootSites
+        while let cur = queue.popLast() {
+            if !live.insert(cur).inserted { continue }
+            guard let outs = edges[cur] else { continue }
+            for callee in outs where !live.contains(callee) {
+                queue.append(callee)
+            }
+        }
+        return live
+    }
+
+    /// Appends the run's notes, drops excluded files and puts the findings in a stable order.
+    private static func finalized(
+        _ findings: [Diagnostic],
+        mismatches: [(name: String, file: String, line: Int)],
+        noSymbols: Bool,
+        excludePatterns: [String]
+    ) -> [Diagnostic] {
+        var diagnostics = findings
+        if let note = sourceMismatchNote(mismatches) {
             diagnostics.append(note)
         }
 
-        if defs.isEmpty && !swiftFiles.isEmpty {
+        if noSymbols {
             diagnostics.append(Diagnostic(
                 severity: .note,
                 message: "Cross-module pass found no indexed symbols — index store may be empty or file paths may not match the compilation record.",
@@ -358,14 +457,14 @@ struct IndexStorePass {
             ))
         }
 
-        // Drop findings in excluded / vendored files. The reachability loop above
+        // Drop findings in excluded / vendored files. The reachability loop
         // iterates every indexed symbol, including those defined in vendored trees
         // that the file walk already skips — so filter emitted diagnostics with the
         // same substring rule. File-less diagnostics (notes) are always kept.
-        if !inputs.excludePatterns.isEmpty {
+        if !excludePatterns.isEmpty {
             diagnostics = diagnostics.filter { diag in
                 guard let path = diag.filePath else { return true }
-                return !SourceWalker.isExcluded(path: path, patterns: inputs.excludePatterns)
+                return !SourceWalker.isExcluded(path: path, patterns: excludePatterns)
             }
         }
 
@@ -374,26 +473,38 @@ struct IndexStorePass {
             if (lhs.filePath ?? "") != (rhs.filePath ?? "") { return (lhs.filePath ?? "") < (rhs.filePath ?? "") }
             return (lhs.lineNumber ?? 0) < (rhs.lineNumber ?? 0)
         }
+        return diagnostics
+    }
 
-        // One record per marked declaration line, in a stable order. Several symbols can be
-        // defined on one line; the marker is one decision.
+    /// One record per marked declaration line, in a stable order. Several symbols can be
+    /// defined on one line; the marker is one decision.
+    private static func markerOverrides(
+        _ liveRooted: [(file: String, line: Int)],
+        liveness: LivenessIndex,
+        excludePatterns: [String]
+    ) -> [DiagnosticOverride] {
         var seen: Set<String> = []
         var overrides: [DiagnosticOverride] = []
         for site in liveRooted.sorted(by: { ($0.file, $0.line) < ($1.file, $1.line) })
         where seen.insert("\(site.file):\(site.line)").inserted
-            && !SourceWalker.isExcluded(path: site.file, patterns: inputs.excludePatterns) {
-            let onLine = liveness.lineText(file: site.file, line: site.line) ?? ""
-            let above = liveness.lineText(file: site.file, line: site.line - 1) ?? ""
-            let markerLine = onLine.contains("LIVE:") ? site.line : site.line - 1
-            let text = onLine.contains("LIVE:") ? onLine : above
-            let form = text.contains("// LIVE:") ? "// LIVE:" : "//LIVE:"
-            overrides.append(.inlineMarker(
-                form: form, ruleId: "unreachable.cross_module.unreachable_from_entry",
-                filePath: site.file, findingLine: site.line, markerLine: markerLine, comment: text,
-                reportOnly: true))
+            && !SourceWalker.isExcluded(path: site.file, patterns: excludePatterns) {
+            overrides.append(markerOverride(file: site.file, line: site.line, liveness: liveness))
         }
+        return overrides
+    }
 
-        return (diagnostics, overrides)
+    private static func markerOverride(
+        file: String, line: Int, liveness: LivenessIndex
+    ) -> DiagnosticOverride {
+        let onLine = liveness.lineText(file: file, line: line) ?? ""
+        let above = liveness.lineText(file: file, line: line - 1) ?? ""
+        let markerLine = onLine.contains("LIVE:") ? line : line - 1
+        let text = onLine.contains("LIVE:") ? onLine : above
+        let form = text.contains("// LIVE:") ? "// LIVE:" : "//LIVE:"
+        return .inlineMarker(
+            form: form, ruleId: "unreachable.cross_module.unreachable_from_entry",
+            filePath: file, findingLine: line, markerLine: markerLine, comment: text,
+            reportOnly: true)
     }
 
     // MARK: - Helpers

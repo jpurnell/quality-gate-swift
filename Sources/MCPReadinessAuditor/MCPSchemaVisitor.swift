@@ -278,23 +278,8 @@ final class MCPSchemaVisitor: SyntaxVisitor {
         for element in elements {
             guard let key = extractStringLiteral(from: element.key) else { continue }
 
-            var type = ""
-            var description: String?
             let propLine = lineNumber(of: Syntax(element))
-
-            // Parse MCPSchemaProperty init call
-            if let propCall = element.value.as(FunctionCallExprSyntax.self) {
-                for propArg in propCall.arguments {
-                    switch propArg.label?.text {
-                    case "type":
-                        type = extractStringLiteral(from: propArg.expression) ?? ""
-                    case "description":
-                        description = extractStringLiteral(from: propArg.expression)
-                    default:
-                        break
-                    }
-                }
-            }
+            let (type, description) = propertyTypeAndDescription(element.value)
 
             result[key] = MCPExtractedProperty(
                 type: type,
@@ -304,6 +289,25 @@ final class MCPSchemaVisitor: SyntaxVisitor {
         }
 
         return result
+    }
+
+    /// The `type:` and `description:` of an `MCPSchemaProperty(…)` init call; `""` and `nil`
+    /// for anything else.
+    private func propertyTypeAndDescription(_ value: ExprSyntax) -> (type: String, description: String?) {
+        var type = ""
+        var description: String?
+        guard let propCall = value.as(FunctionCallExprSyntax.self) else { return (type, description) }
+        for propArg in propCall.arguments {
+            switch propArg.label?.text {
+            case "type":
+                type = extractStringLiteral(from: propArg.expression) ?? ""
+            case "description":
+                description = extractStringLiteral(from: propArg.expression)
+            default:
+                break
+            }
+        }
+        return (type, description)
     }
 
     /// Extracts string values from a required array literal.
@@ -378,6 +382,39 @@ final class MCPSchemaVisitor: SyntaxVisitor {
 
     /// Performs cross-reference checks between extracted schema and argument accesses.
     private func crossReference(schema: MCPExtractedSchema, accesses: [MCPExtractedArgAccess]) {
+        checkDescriptions(schema)
+
+        // Rule: mcp-schema-no-properties
+        if schema.properties.isEmpty && !accesses.isEmpty {
+            emit(
+                severity: .error,
+                message: "MCP tool '\(schema.name)' accesses arguments but inputSchema has no properties",
+                line: schema.line,
+                ruleId: "mcp-schema-no-properties"
+            )
+        }
+
+        let accessedKeys = Set(accesses.map(\.key))
+
+        for access in accesses {
+            checkAccess(access, against: schema)
+        }
+
+        // Rule: mcp-unused-property
+        for (propName, prop) in schema.properties {
+            if !accessedKeys.contains(propName) {
+                emit(
+                    severity: .warning,
+                    message: "MCP property '\(propName)' defined in inputSchema but never accessed in execute()",
+                    line: prop.line,
+                    ruleId: "mcp-unused-property"
+                )
+            }
+        }
+    }
+
+    /// mcp-tool-no-description, mcp-property-no-description and mcp-description-too-short.
+    private func checkDescriptions(_ schema: MCPExtractedSchema) {
         // Rule: mcp-tool-no-description
         if schema.description.isEmpty {
             emit(
@@ -421,63 +458,40 @@ final class MCPSchemaVisitor: SyntaxVisitor {
                 )
             }
         }
+    }
 
-        // Rule: mcp-schema-no-properties
-        if schema.properties.isEmpty && !accesses.isEmpty {
+    /// mcp-arg-not-in-schema, mcp-required-mismatch and mcp-type-mismatch for one access.
+    private func checkAccess(_ access: MCPExtractedArgAccess, against schema: MCPExtractedSchema) {
+        // Rule: mcp-arg-not-in-schema
+        guard let schemaProp = schema.properties[access.key] else {
             emit(
                 severity: .error,
-                message: "MCP tool '\(schema.name)' accesses arguments but inputSchema has no properties",
-                line: schema.line,
-                ruleId: "mcp-schema-no-properties"
+                message: "Argument '\(access.key)' accessed via \(access.getterName)() but not defined in inputSchema properties",
+                line: access.line,
+                ruleId: "mcp-arg-not-in-schema"
+            )
+            return
+        }
+
+        // Rule: mcp-required-mismatch — only for accesses in execute() itself, which
+        // run on every call. A helper's getters run only on the branch that calls it.
+        if access.isThrowing && access.inExecute && !schema.required.contains(access.key) {
+            emit(
+                severity: .warning,
+                message: "Argument '\(access.key)' uses throwing getter \(access.getterName)() but is not in inputSchema required array",
+                line: access.line,
+                ruleId: "mcp-required-mismatch"
             )
         }
 
-        let accessedKeys = Set(accesses.map(\.key))
-
-        for access in accesses {
-            // Rule: mcp-arg-not-in-schema
-            guard let schemaProp = schema.properties[access.key] else {
+        // Rule: mcp-type-mismatch
+        if let expectedTypes = getterTypeMap[access.getterName] {
+            if !expectedTypes.contains(schemaProp.type) {
                 emit(
                     severity: .error,
-                    message: "Argument '\(access.key)' accessed via \(access.getterName)() but not defined in inputSchema properties",
+                    message: "Argument '\(access.key)' uses \(access.getterName)() but schema type is \"\(schemaProp.type)\" (expected: \(expectedTypes.sorted().joined(separator: " or ")))",
                     line: access.line,
-                    ruleId: "mcp-arg-not-in-schema"
-                )
-                continue
-            }
-
-            // Rule: mcp-required-mismatch — only for accesses in execute() itself, which
-            // run on every call. A helper's getters run only on the branch that calls it.
-            if access.isThrowing && access.inExecute && !schema.required.contains(access.key) {
-                emit(
-                    severity: .warning,
-                    message: "Argument '\(access.key)' uses throwing getter \(access.getterName)() but is not in inputSchema required array",
-                    line: access.line,
-                    ruleId: "mcp-required-mismatch"
-                )
-            }
-
-            // Rule: mcp-type-mismatch
-            if let expectedTypes = getterTypeMap[access.getterName] {
-                if !expectedTypes.contains(schemaProp.type) {
-                    emit(
-                        severity: .error,
-                        message: "Argument '\(access.key)' uses \(access.getterName)() but schema type is \"\(schemaProp.type)\" (expected: \(expectedTypes.sorted().joined(separator: " or ")))",
-                        line: access.line,
-                        ruleId: "mcp-type-mismatch"
-                    )
-                }
-            }
-        }
-
-        // Rule: mcp-unused-property
-        for (propName, prop) in schema.properties {
-            if !accessedKeys.contains(propName) {
-                emit(
-                    severity: .warning,
-                    message: "MCP property '\(propName)' defined in inputSchema but never accessed in execute()",
-                    line: prop.line,
-                    ruleId: "mcp-unused-property"
+                    ruleId: "mcp-type-mismatch"
                 )
             }
         }

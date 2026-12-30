@@ -47,20 +47,54 @@ public struct MemoryBuilder: QualityChecker, Sendable {
         let projectRoot = configuration.resolvedProjectRoot.path
 
         // Load global CLAUDE.md for deduplication
-        let globalClaudePath = NSHomeDirectory() + "/.claude/CLAUDE.md"
-        let globalClaudeMD: String?
-        do {
-            globalClaudeMD = try String(contentsOfFile: globalClaudePath, encoding: .utf8)
-        } catch {
-            Self.logger.warning("Could not read global CLAUDE.md at \(globalClaudePath, privacy: .public): \(error.localizedDescription, privacy: .public)")
-            globalClaudeMD = nil
-        }
+        let globalClaudeMD = loadGlobalClaudeMD()
 
         // Auto-detect memory output path
         let memoryDir = detectMemoryDir(projectRoot: projectRoot)
         var diagnostics: [Diagnostic] = []
 
         // Run all extractors
+        let allEntries = await runExtractors(
+            projectRoot: projectRoot, globalClaudeMD: globalClaudeMD, diagnostics: &diagnostics)
+
+        // Write memory files
+        if let memoryDir {
+            try writeMemoryFiles(allEntries, to: memoryDir, projectRoot: projectRoot, diagnostics: &diagnostics)
+        } else {
+            diagnostics.append(Diagnostic(
+                severity: .warning,
+                message: "Could not detect .claude/ memory directory — skipping file writes",
+                ruleId: "memory-builder.no-output-dir"
+            ))
+        }
+
+        let duration = ContinuousClock.now - startTime
+        let hasWarnings = diagnostics.contains { $0.severity == .warning }
+        return CheckResult(
+            checkerId: id,
+            status: hasWarnings ? .warning : .passed,
+            diagnostics: diagnostics,
+            duration: duration
+        )
+    }
+
+    // MARK: - Check phases
+
+    /// The global CLAUDE.md, for deduplication; `nil` (logged) when it cannot be read.
+    private func loadGlobalClaudeMD() -> String? {
+        let globalClaudePath = NSHomeDirectory() + "/.claude/CLAUDE.md"
+        do {
+            return try String(contentsOfFile: globalClaudePath, encoding: .utf8)
+        } catch {
+            Self.logger.warning("Could not read global CLAUDE.md at \(globalClaudePath, privacy: .public): \(error.localizedDescription, privacy: .public)")
+            return nil
+        }
+    }
+
+    /// Runs every extractor in order; a failing one is logged and reported as a warning.
+    private func runExtractors(
+        projectRoot: String, globalClaudeMD: String?, diagnostics: inout [Diagnostic]
+    ) async -> [MemoryEntry] {
         let extractors: [any MemoryExtractor] = [
             ProjectProfileExtractor(),
             ArchitectureExtractor(),
@@ -88,74 +122,62 @@ public struct MemoryBuilder: QualityChecker, Sendable {
                 ))
             }
         }
+        return allEntries
+    }
 
-        // Write memory files
-        if let memoryDir {
-            let fm = FileManager.default
-            if !fm.fileExists(atPath: memoryDir) { // SAFETY: checks .claude/memory dir derived from project root
-                try fm.createDirectory(atPath: memoryDir, withIntermediateDirectories: true) // SAFETY: creates .claude/memory output dir
-            }
+    /// Writes each generated entry (never overwriting a manually written file), merges the index, and validates.
+    private func writeMemoryFiles(
+        _ allEntries: [MemoryEntry], to memoryDir: String, projectRoot: String, diagnostics: inout [Diagnostic]
+    ) throws {
+        let fm = FileManager.default
+        if !fm.fileExists(atPath: memoryDir) { // SAFETY: checks .claude/memory dir derived from project root
+            try fm.createDirectory(atPath: memoryDir, withIntermediateDirectories: true) // SAFETY: creates .claude/memory output dir
+        }
 
-            for entry in allEntries {
-                let filePath = (memoryDir as NSString).appendingPathComponent(entry.filename)
+        for entry in allEntries {
+            let filePath = (memoryDir as NSString).appendingPathComponent(entry.filename)
 
-                // Only overwrite if the file is generated or doesn't exist
-                if fm.fileExists(atPath: filePath) { // SAFETY: checks generated memory file in .claude/memory
-                    let existing = try String(contentsOfFile: filePath, encoding: .utf8)
-                    guard MemoryWriter.isGenerated(existing) else {
-                        diagnostics.append(Diagnostic(
-                            severity: .note,
-                            message: "Skipped \(entry.filename) — manually written",
-                            ruleId: "memory-builder.skip-manual"
-                        ))
-                        continue
-                    }
+            // Only overwrite if the file is generated or doesn't exist
+            if fm.fileExists(atPath: filePath) { // SAFETY: checks generated memory file in .claude/memory
+                let existing = try String(contentsOfFile: filePath, encoding: .utf8)
+                guard MemoryWriter.isGenerated(existing) else {
+                    diagnostics.append(Diagnostic(
+                        severity: .note,
+                        message: "Skipped \(entry.filename) — manually written",
+                        ruleId: "memory-builder.skip-manual"
+                    ))
+                    continue
                 }
-
-                let rendered = MemoryWriter.render(entry)
-                try rendered.write(toFile: filePath, atomically: true, encoding: .utf8)
-                diagnostics.append(Diagnostic(
-                    severity: .note,
-                    message: "Updated \(entry.filename)",
-                    ruleId: "memory-builder.updated"
-                ))
             }
 
-            // Update MEMORY.md index
-            let indexPath = (memoryDir as NSString).appendingPathComponent("MEMORY.md")
-            let existingIndex: String
-            do {
-                existingIndex = try String(contentsOfFile: indexPath, encoding: .utf8)
-            } catch {
-                Self.logger.warning("Could not read existing MEMORY.md index at \(indexPath, privacy: .public): \(error.localizedDescription, privacy: .public)")
-                existingIndex = ""
-            }
-            let newIndex = MemoryWriter.mergeIndex(existing: existingIndex, entries: allEntries)
-            try newIndex.write(toFile: indexPath, atomically: true, encoding: .utf8)
-            // Post-extraction validation
-            let packagePath = (projectRoot as NSString).appendingPathComponent("Package.swift")
-            let validationDiags = MemoryFileValidator.validate(
-                memoryDir: memoryDir,
-                projectRoot: projectRoot,
-                packagePath: packagePath
-            )
-            diagnostics.append(contentsOf: validationDiags)
-        } else {
+            let rendered = MemoryWriter.render(entry)
+            try rendered.write(toFile: filePath, atomically: true, encoding: .utf8)
             diagnostics.append(Diagnostic(
-                severity: .warning,
-                message: "Could not detect .claude/ memory directory — skipping file writes",
-                ruleId: "memory-builder.no-output-dir"
+                severity: .note,
+                message: "Updated \(entry.filename)",
+                ruleId: "memory-builder.updated"
             ))
         }
 
-        let duration = ContinuousClock.now - startTime
-        let hasWarnings = diagnostics.contains { $0.severity == .warning }
-        return CheckResult(
-            checkerId: id,
-            status: hasWarnings ? .warning : .passed,
-            diagnostics: diagnostics,
-            duration: duration
+        // Update MEMORY.md index
+        let indexPath = (memoryDir as NSString).appendingPathComponent("MEMORY.md")
+        let existingIndex: String
+        do {
+            existingIndex = try String(contentsOfFile: indexPath, encoding: .utf8)
+        } catch {
+            Self.logger.warning("Could not read existing MEMORY.md index at \(indexPath, privacy: .public): \(error.localizedDescription, privacy: .public)")
+            existingIndex = ""
+        }
+        let newIndex = MemoryWriter.mergeIndex(existing: existingIndex, entries: allEntries)
+        try newIndex.write(toFile: indexPath, atomically: true, encoding: .utf8)
+        // Post-extraction validation
+        let packagePath = (projectRoot as NSString).appendingPathComponent("Package.swift")
+        let validationDiags = MemoryFileValidator.validate(
+            memoryDir: memoryDir,
+            projectRoot: projectRoot,
+            packagePath: packagePath
         )
+        diagnostics.append(contentsOf: validationDiags)
     }
 
     // MARK: - Path Detection

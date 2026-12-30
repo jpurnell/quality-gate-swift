@@ -362,223 +362,243 @@ private final class Visitor: SyntaxVisitor {
         var diagnostics: [Diagnostic] = []
 
         for intent in intents {
-            if !intent.hasDescription {
-                diagnostics.append(Diagnostic(
-                    severity: .warning,
-                    message: "AppIntent '\(intent.name)' is missing an IntentDescription.",
-                    filePath: fileName,
-                    lineNumber: intent.line,
-                    columnNumber: intent.column,
-                    ruleId: "appintent-no-description",
-                    suggestedFix: "Add a `static var description: IntentDescription` property."
-                ))
-            }
-            // Apple: a widget-configuration intent is not a tool, and an intent that performs
-            // no custom action has nothing for Siri to run.
-            if !intent.hasAssistantIntent && !intent.isWidgetConfiguration && intent.hasPerform {
-                let finding = Diagnostic(
-                    severity: .warning,
-                    message: "AppIntent '\(intent.name)' has no route to Siri: no system schema and no tool trait.",
-                    filePath: fileName,
-                    lineNumber: intent.line,
-                    columnNumber: intent.column,
-                    ruleId: "appintent-no-assistant-schema",
-                    suggestedFix: "Add @AppIntent(.tool) to make this custom action available to Siri, or "
-                        + "@AppIntent(schema:) if a system schema fits it (use @AppIntent(.tool, schema:) for "
-                        + "a Shortcuts-only domain). To decline Siri on purpose, write "
-                        + "`// appintents:exempt siri — <why>` above the intent."
-                )
-                if !declined("siri", intent: intent, finding: finding, into: &diagnostics) {
-                    diagnostics.append(finding)
-                }
-            }
-            if let domain = intent.schemaDomain, AppSchemaDomains.isShortcutsOnly(domain), !intent.isTool {
-                diagnostics.append(Diagnostic(
-                    severity: .warning,
-                    message: "Intent '\(intent.name)' adopts a schema from the '\(domain)' domain, which supports "
-                        + "Shortcuts but not Siri. It looks adopted and Siri cannot see it.",
-                    filePath: fileName,
-                    lineNumber: intent.line,
-                    columnNumber: intent.column,
-                    ruleId: "appintent-schema-shortcuts-only",
-                    suggestedFix: "Add the tool trait so Siri can call it: @AppIntent(.tool, schema: .\(domain)...)."
-                ))
-            }
-            if intent.isTool, !intent.hasPerform {
-                diagnostics.append(Diagnostic(
-                    severity: .warning,
-                    message: "Intent '\(intent.name)' carries the tool trait but has no perform(). "
-                        + "Siri has nothing to run.",
-                    filePath: fileName,
-                    lineNumber: intent.line,
-                    columnNumber: intent.column,
-                    ruleId: "appintent-tool-no-perform",
-                    suggestedFix: "Remove the tool trait, or give the intent a perform() that does the work. "
-                        + "A WidgetConfigurationIntent only configures a widget and is not a tool."
-                ))
-            }
-            if intent.isTool, let domain = intent.schemaDomain, !AppSchemaDomains.isShortcutsOnly(domain) {
-                diagnostics.append(Diagnostic(
-                    severity: .note,
-                    message: "Intent '\(intent.name)' carries the tool trait and a schema from the '\(domain)' "
-                        + "domain, which already reaches Siri. Apple says not to add the trait here.",
-                    filePath: fileName,
-                    lineNumber: intent.line,
-                    columnNumber: intent.column,
-                    ruleId: "appintent-tool-with-siri-schema",
-                    suggestedFix: "Remove .tool and keep @AppIntent(schema: .\(domain)...)."
-                ))
-            }
-            if intent.isTool, intent.isHiddenFromShortcuts {
-                diagnostics.append(Diagnostic(
-                    severity: .warning,
-                    message: "Intent '\(intent.name)' is a Siri tool but isDiscoverable is false, so Shortcuts "
-                        + "cannot see it. Legal, and sometimes intended; this makes it visible.",
-                    filePath: fileName,
-                    lineNumber: intent.line,
-                    columnNumber: intent.column,
-                    ruleId: "appintent-hidden-tool",
-                    suggestedFix: "Remove isDiscoverable = false to offer it to Shortcuts, or drop the .tool trait "
-                        + "if Siri should not call it."
-                ))
-            }
-            if intent.hasPerform {
-                for param in intent.parameters where !intent.referencedInFunctions.contains(param.name) {
-                    diagnostics.append(Diagnostic(
-                        severity: .warning,
-                        message: "@Parameter '\(param.name)' of '\(intent.name)' is never read. Siri will ask "
-                            + "for it and the answer is ignored.",
-                        filePath: fileName,
-                        lineNumber: param.line,
-                        columnNumber: param.column,
-                        ruleId: "appintent-param-unused",
-                        suggestedFix: "Use '\(param.name)' in perform(), or remove the parameter."
-                    ))
-                }
-            }
-            for param in intent.parameters where !param.hasTitle {
-                diagnostics.append(Diagnostic(
-                    severity: .warning,
-                    message: "@Parameter '\(param.name)' in '\(intent.name)' is missing a title.",
-                    filePath: fileName,
-                    lineNumber: param.line,
-                    columnNumber: param.column,
-                    ruleId: "appintent-param-no-title",
-                    suggestedFix: "Add title: argument: @Parameter(title: \"\(param.name.capitalized)\")."
-                ))
-            }
+            appendExposureDiagnostics(for: intent, into: &diagnostics)
+            appendParameterDiagnostics(for: intent, into: &diagnostics)
         }
 
         for entity in entities {
-            if !entity.hasDisplayRepresentation {
-                diagnostics.append(Diagnostic(
-                    severity: .warning,
-                    message: "AppEntity '\(entity.name)' is missing displayRepresentation.",
-                    filePath: fileName,
-                    lineNumber: entity.line,
-                    columnNumber: entity.column,
-                    ruleId: "appintent-entity-no-display",
-                    suggestedFix: "Add a `var displayRepresentation: DisplayRepresentation` property."
-                ))
-            }
-            if !entity.hasTypeDisplayRepresentation {
-                diagnostics.append(Diagnostic(
-                    severity: .warning,
-                    message: "AppEntity '\(entity.name)' is missing typeDisplayRepresentation.",
-                    filePath: fileName,
-                    lineNumber: entity.line,
-                    columnNumber: entity.column,
-                    ruleId: "appintent-entity-no-type-display",
-                    suggestedFix: "Add a `static var typeDisplayRepresentation: TypeDisplayRepresentation` property."
-                ))
-            }
-            if !entity.hasAuthenticationPolicy {
-                for property in entity.sensitiveProperties {
-                    let finding = Diagnostic(
-                        severity: .warning,
-                        message: "Property '\(property.name)' of AppEntity '\(entity.name)' is named like sensitive "
-                            + "data but has no IntentAuthenticationPolicy.",
-                        filePath: fileName,
-                        lineNumber: property.line,
-                        columnNumber: property.column,
-                        ruleId: "appintent-sensitive-no-auth",
-                        suggestedFix: "Add authenticationPolicy: to the property, or a static authenticationPolicy "
-                            + "to the entity. If the name misleads, say so: "
-                            + "`// appintents:exempt auth — <why this is not sensitive>`.")
-                    if !declined(
-                        "auth", lines: [property.line, property.line - 1], finding: finding,
-                        subject: "property", into: &diagnostics) {
-                        diagnostics.append(finding)
-                    }
-                }
-            }
-            for property in entity.undescribedProperties {
-                diagnostics.append(Diagnostic(
-                    severity: .warning,
-                    message: "Property '\(property.name)' of AppEntity '\(entity.name)' has no description. "
-                        + "Siri reads it to decide what the property means.",
-                    filePath: fileName,
-                    lineNumber: property.line,
-                    columnNumber: property.column,
-                    ruleId: "appintent-property-no-description",
-                    suggestedFix: "Add description: to the attribute, e.g. "
-                        + "@Property(title: \"\(property.name.capitalized)\", description: \"What it holds, in a sentence\"). "
-                        + "A property Siri should not see takes visibility: .internal instead."
-                ))
-            }
-            if !entity.hasAssistantEntity {
-                diagnostics.append(Diagnostic(
-                    severity: .note,
-                    message: "AppEntity '\(entity.name)' adopts no system schema. Optional: a schema, where one fits, tells "
-                        + "Siri and Shortcuts what the type is; a custom entity reaches Siri through its descriptions and Spotlight.",
-                    filePath: fileName,
-                    lineNumber: entity.line,
-                    columnNumber: entity.column,
-                    ruleId: "appintent-entity-not-assistant",
-                    suggestedFix: "If a system schema fits this type, add @AppEntity(schema:)."
-                ))
-            }
+            appendDiagnostics(for: entity, into: &diagnostics)
         }
 
         for appEnum in enums {
-            if !appEnum.hasTypeDisplayRepresentation {
-                diagnostics.append(Diagnostic(
-                    severity: .warning,
-                    message: "AppEnum '\(appEnum.name)' is missing typeDisplayRepresentation.",
-                    filePath: fileName,
-                    lineNumber: appEnum.line,
-                    columnNumber: appEnum.column,
-                    ruleId: "appintent-enum-no-display",
-                    suggestedFix: "Add a `static var typeDisplayRepresentation: TypeDisplayRepresentation` property."
-                ))
-            }
-            if !appEnum.hasAssistantEnum {
-                diagnostics.append(Diagnostic(
-                    severity: .note,
-                    message: "AppEnum '\(appEnum.name)' adopts no system schema. Optional: a schema, where one fits, tells "
-                        + "Siri and Shortcuts what the type is.",
-                    filePath: fileName,
-                    lineNumber: appEnum.line,
-                    columnNumber: appEnum.column,
-                    ruleId: "appintent-enum-not-assistant",
-                    suggestedFix: "If a system schema fits this enum, add @AppEnum(schema:)."
-                ))
-            }
-            let missingCases = appEnum.cases.filter { !appEnum.displayedCases.contains($0) }
-            for caseName in missingCases {
-                diagnostics.append(Diagnostic(
-                    severity: .warning,
-                    message: "AppEnum '\(appEnum.name)' case '\(caseName)' is not in caseDisplayRepresentations.",
-                    filePath: fileName,
-                    lineNumber: appEnum.line,
-                    columnNumber: appEnum.column,
-                    ruleId: "appintent-enum-case-no-display",
-                    suggestedFix: "Add .\(caseName) to the caseDisplayRepresentations dictionary."
-                ))
-            }
+            appendDiagnostics(for: appEnum, into: &diagnostics)
         }
 
         return diagnostics
+    }
+
+    /// Description, Siri route, schema and tool-trait findings for one intent.
+    private func appendExposureDiagnostics(for intent: ExtractedIntent, into diagnostics: inout [Diagnostic]) {
+        if !intent.hasDescription {
+            diagnostics.append(Diagnostic(
+                severity: .warning,
+                message: "AppIntent '\(intent.name)' is missing an IntentDescription.",
+                filePath: fileName,
+                lineNumber: intent.line,
+                columnNumber: intent.column,
+                ruleId: "appintent-no-description",
+                suggestedFix: "Add a `static var description: IntentDescription` property."
+            ))
+        }
+        // Apple: a widget-configuration intent is not a tool, and an intent that performs
+        // no custom action has nothing for Siri to run.
+        if !intent.hasAssistantIntent && !intent.isWidgetConfiguration && intent.hasPerform {
+            let finding = Diagnostic(
+                severity: .warning,
+                message: "AppIntent '\(intent.name)' has no route to Siri: no system schema and no tool trait.",
+                filePath: fileName,
+                lineNumber: intent.line,
+                columnNumber: intent.column,
+                ruleId: "appintent-no-assistant-schema",
+                suggestedFix: "Add @AppIntent(.tool) to make this custom action available to Siri, or "
+                    + "@AppIntent(schema:) if a system schema fits it (use @AppIntent(.tool, schema:) for "
+                    + "a Shortcuts-only domain). To decline Siri on purpose, write "
+                    + "`// appintents:exempt siri — <why>` above the intent."
+            )
+            if !declined("siri", intent: intent, finding: finding, into: &diagnostics) {
+                diagnostics.append(finding)
+            }
+        }
+        if let domain = intent.schemaDomain, AppSchemaDomains.isShortcutsOnly(domain), !intent.isTool {
+            diagnostics.append(Diagnostic(
+                severity: .warning,
+                message: "Intent '\(intent.name)' adopts a schema from the '\(domain)' domain, which supports "
+                    + "Shortcuts but not Siri. It looks adopted and Siri cannot see it.",
+                filePath: fileName,
+                lineNumber: intent.line,
+                columnNumber: intent.column,
+                ruleId: "appintent-schema-shortcuts-only",
+                suggestedFix: "Add the tool trait so Siri can call it: @AppIntent(.tool, schema: .\(domain)...)."
+            ))
+        }
+        if intent.isTool, !intent.hasPerform {
+            diagnostics.append(Diagnostic(
+                severity: .warning,
+                message: "Intent '\(intent.name)' carries the tool trait but has no perform(). "
+                    + "Siri has nothing to run.",
+                filePath: fileName,
+                lineNumber: intent.line,
+                columnNumber: intent.column,
+                ruleId: "appintent-tool-no-perform",
+                suggestedFix: "Remove the tool trait, or give the intent a perform() that does the work. "
+                    + "A WidgetConfigurationIntent only configures a widget and is not a tool."
+            ))
+        }
+        if intent.isTool, let domain = intent.schemaDomain, !AppSchemaDomains.isShortcutsOnly(domain) {
+            diagnostics.append(Diagnostic(
+                severity: .note,
+                message: "Intent '\(intent.name)' carries the tool trait and a schema from the '\(domain)' "
+                    + "domain, which already reaches Siri. Apple says not to add the trait here.",
+                filePath: fileName,
+                lineNumber: intent.line,
+                columnNumber: intent.column,
+                ruleId: "appintent-tool-with-siri-schema",
+                suggestedFix: "Remove .tool and keep @AppIntent(schema: .\(domain)...)."
+            ))
+        }
+        if intent.isTool, intent.isHiddenFromShortcuts {
+            diagnostics.append(Diagnostic(
+                severity: .warning,
+                message: "Intent '\(intent.name)' is a Siri tool but isDiscoverable is false, so Shortcuts "
+                    + "cannot see it. Legal, and sometimes intended; this makes it visible.",
+                filePath: fileName,
+                lineNumber: intent.line,
+                columnNumber: intent.column,
+                ruleId: "appintent-hidden-tool",
+                suggestedFix: "Remove isDiscoverable = false to offer it to Shortcuts, or drop the .tool trait "
+                    + "if Siri should not call it."
+            ))
+        }
+    }
+
+    /// Unread and untitled `@Parameter` findings for one intent.
+    private func appendParameterDiagnostics(for intent: ExtractedIntent, into diagnostics: inout [Diagnostic]) {
+        if intent.hasPerform {
+            for param in intent.parameters where !intent.referencedInFunctions.contains(param.name) {
+                diagnostics.append(Diagnostic(
+                    severity: .warning,
+                    message: "@Parameter '\(param.name)' of '\(intent.name)' is never read. Siri will ask "
+                        + "for it and the answer is ignored.",
+                    filePath: fileName,
+                    lineNumber: param.line,
+                    columnNumber: param.column,
+                    ruleId: "appintent-param-unused",
+                    suggestedFix: "Use '\(param.name)' in perform(), or remove the parameter."
+                ))
+            }
+        }
+        for param in intent.parameters where !param.hasTitle {
+            diagnostics.append(Diagnostic(
+                severity: .warning,
+                message: "@Parameter '\(param.name)' in '\(intent.name)' is missing a title.",
+                filePath: fileName,
+                lineNumber: param.line,
+                columnNumber: param.column,
+                ruleId: "appintent-param-no-title",
+                suggestedFix: "Add title: argument: @Parameter(title: \"\(param.name.capitalized)\")."
+            ))
+        }
+    }
+
+    /// Display, authentication, description and schema findings for one entity.
+    private func appendDiagnostics(for entity: ExtractedEntity, into diagnostics: inout [Diagnostic]) {
+        if !entity.hasDisplayRepresentation {
+            diagnostics.append(Diagnostic(
+                severity: .warning,
+                message: "AppEntity '\(entity.name)' is missing displayRepresentation.",
+                filePath: fileName,
+                lineNumber: entity.line,
+                columnNumber: entity.column,
+                ruleId: "appintent-entity-no-display",
+                suggestedFix: "Add a `var displayRepresentation: DisplayRepresentation` property."
+            ))
+        }
+        if !entity.hasTypeDisplayRepresentation {
+            diagnostics.append(Diagnostic(
+                severity: .warning,
+                message: "AppEntity '\(entity.name)' is missing typeDisplayRepresentation.",
+                filePath: fileName,
+                lineNumber: entity.line,
+                columnNumber: entity.column,
+                ruleId: "appintent-entity-no-type-display",
+                suggestedFix: "Add a `static var typeDisplayRepresentation: TypeDisplayRepresentation` property."
+            ))
+        }
+        if !entity.hasAuthenticationPolicy {
+            for property in entity.sensitiveProperties {
+                let finding = Diagnostic(
+                    severity: .warning,
+                    message: "Property '\(property.name)' of AppEntity '\(entity.name)' is named like sensitive "
+                        + "data but has no IntentAuthenticationPolicy.",
+                    filePath: fileName,
+                    lineNumber: property.line,
+                    columnNumber: property.column,
+                    ruleId: "appintent-sensitive-no-auth",
+                    suggestedFix: "Add authenticationPolicy: to the property, or a static authenticationPolicy "
+                        + "to the entity. If the name misleads, say so: "
+                        + "`// appintents:exempt auth — <why this is not sensitive>`.")
+                if !declined(
+                    "auth", lines: [property.line, property.line - 1], finding: finding,
+                    subject: "property", into: &diagnostics) {
+                    diagnostics.append(finding)
+                }
+            }
+        }
+        for property in entity.undescribedProperties {
+            diagnostics.append(Diagnostic(
+                severity: .warning,
+                message: "Property '\(property.name)' of AppEntity '\(entity.name)' has no description. "
+                    + "Siri reads it to decide what the property means.",
+                filePath: fileName,
+                lineNumber: property.line,
+                columnNumber: property.column,
+                ruleId: "appintent-property-no-description",
+                suggestedFix: "Add description: to the attribute, e.g. "
+                    + "@Property(title: \"\(property.name.capitalized)\", description: \"What it holds, in a sentence\"). "
+                    + "A property Siri should not see takes visibility: .internal instead."
+            ))
+        }
+        if !entity.hasAssistantEntity {
+            diagnostics.append(Diagnostic(
+                severity: .note,
+                message: "AppEntity '\(entity.name)' adopts no system schema. Optional: a schema, where one fits, tells "
+                    + "Siri and Shortcuts what the type is; a custom entity reaches Siri through its descriptions and Spotlight.",
+                filePath: fileName,
+                lineNumber: entity.line,
+                columnNumber: entity.column,
+                ruleId: "appintent-entity-not-assistant",
+                suggestedFix: "If a system schema fits this type, add @AppEntity(schema:)."
+            ))
+        }
+    }
+
+    /// Display, schema and case-display findings for one enum.
+    private func appendDiagnostics(for appEnum: ExtractedEnum, into diagnostics: inout [Diagnostic]) {
+        if !appEnum.hasTypeDisplayRepresentation {
+            diagnostics.append(Diagnostic(
+                severity: .warning,
+                message: "AppEnum '\(appEnum.name)' is missing typeDisplayRepresentation.",
+                filePath: fileName,
+                lineNumber: appEnum.line,
+                columnNumber: appEnum.column,
+                ruleId: "appintent-enum-no-display",
+                suggestedFix: "Add a `static var typeDisplayRepresentation: TypeDisplayRepresentation` property."
+            ))
+        }
+        if !appEnum.hasAssistantEnum {
+            diagnostics.append(Diagnostic(
+                severity: .note,
+                message: "AppEnum '\(appEnum.name)' adopts no system schema. Optional: a schema, where one fits, tells "
+                    + "Siri and Shortcuts what the type is.",
+                filePath: fileName,
+                lineNumber: appEnum.line,
+                columnNumber: appEnum.column,
+                ruleId: "appintent-enum-not-assistant",
+                suggestedFix: "If a system schema fits this enum, add @AppEnum(schema:)."
+            ))
+        }
+        let missingCases = appEnum.cases.filter { !appEnum.displayedCases.contains($0) }
+        for caseName in missingCases {
+            diagnostics.append(Diagnostic(
+                severity: .warning,
+                message: "AppEnum '\(appEnum.name)' case '\(caseName)' is not in caseDisplayRepresentations.",
+                filePath: fileName,
+                lineNumber: appEnum.line,
+                columnNumber: appEnum.column,
+                ruleId: "appintent-enum-case-no-display",
+                suggestedFix: "Add .\(caseName) to the caseDisplayRepresentations dictionary."
+            ))
+        }
     }
 
     // MARK: - Exposure exemptions

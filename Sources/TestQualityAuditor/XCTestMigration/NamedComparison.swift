@@ -78,22 +78,34 @@ enum NamedComparison {
     private static func optionality(of expression: ExprSyntax, optionalFunctions: Set<String>) -> Optionality {
         var spine: ExprSyntax? = expression
         while let node = spine {
-            if node.is(OptionalChainingExprSyntax.self) { return .chained }
-            if node.is(ForceUnwrapExprSyntax.self) { return .notKnownOptional }
-            if let member = node.as(MemberAccessExprSyntax.self) {
-                spine = member.base
-            } else if let call = node.as(FunctionCallExprSyntax.self) {
-                if let callee = call.calledExpression.as(DeclReferenceExprSyntax.self) {
-                    return optionalFunctions.contains(callee.baseName.text) ? .returned : .notKnownOptional
-                }
-                spine = call.calledExpression
-            } else if let subscriptCall = node.as(SubscriptCallExprSyntax.self) {
-                spine = subscriptCall.calledExpression
-            } else {
-                return .notKnownOptional
+            switch step(node, optionalFunctions: optionalFunctions) {
+            case .next(let base): spine = base
+            case .answer(let answer): return answer
             }
         }
         return .notKnownOptional
+    }
+
+    /// One step down an expression's spine in `optionality(of:optionalFunctions:)`.
+    private enum SpineStep {
+        /// Keep walking from this base.
+        case next(ExprSyntax?)
+        /// The node decides it.
+        case answer(Optionality)
+    }
+
+    private static func step(_ node: ExprSyntax, optionalFunctions: Set<String>) -> SpineStep {
+        if node.is(OptionalChainingExprSyntax.self) { return .answer(.chained) }
+        if node.is(ForceUnwrapExprSyntax.self) { return .answer(.notKnownOptional) }
+        if let member = node.as(MemberAccessExprSyntax.self) { return .next(member.base) }
+        if let call = node.as(FunctionCallExprSyntax.self) {
+            guard let callee = call.calledExpression.as(DeclReferenceExprSyntax.self) else {
+                return .next(call.calledExpression)
+            }
+            return .answer(optionalFunctions.contains(callee.baseName.text) ? .returned : .notKnownOptional)
+        }
+        if let subscriptCall = node.as(SubscriptCallExprSyntax.self) { return .next(subscriptCall.calledExpression) }
+        return .answer(.notKnownOptional)
     }
 
     /// The nearest `#expect` around `node`.

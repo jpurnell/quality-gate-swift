@@ -88,28 +88,33 @@ public enum FlipReadinessAnalyzer {
             unpushed: repository.unpushedCommits(), unassessable: nil)
     }
 
+    private static func headline(_ verdict: FlipReadiness.Verdict) -> String {
+        switch verdict {
+        case .flippable: return "flippable today"
+        case .notFlippable: return "NOT flippable today"
+        case .unknown: return "UNKNOWN: could not tell"
+        }
+    }
+
+    /// The report's line for one class, or `nil` when the class has no findings.
+    private static func classLine(_ klass: DisclosureClass, readiness r: FlipReadiness) -> String? {
+        let t = r.tree[klass], h = r.history[klass]
+        guard t > 0 || h > 0 else { return nil }
+        var detail = klass.livesInTree ? "\(t) in tree, \(h) commits" : "\(h) commits"
+        if let first = r.firstIntroduced[klass.rawValue] { detail += "; first introduced in \(first)" }
+        return "  \(klass.rawValue.padding(toLength: 18, withPad: " ", startingAt: 0)) \(detail)"
+    }
+
     /// The report `--flip-readiness` prints. Names classes, counts and first-introducing commits; never a match.
     public static func render(_ analysis: Analysis, repository name: String, seconds: Double) -> String {
         let r = analysis.readiness
-        let headline: String
-        switch r.verdict {
-        case .flippable: headline = "flippable today"
-        case .notFlippable: headline = "NOT flippable today"
-        case .unknown: headline = "UNKNOWN: could not tell"
-        }
-        var lines = ["\(name) — \(headline)"]
+        var lines = ["\(name) — \(headline(r.verdict))"]
         if let why = analysis.unassessable {
             lines.append("  not assessed: \(why)")
             return lines.joined(separator: "\n")
         }
         lines.append("  history: \(r.commitsScanned) commits scanned (\(seconds.formatted(.number.precision(.fractionLength(1)))) s)")
-        for klass in DisclosureClass.allCases {
-            let t = r.tree[klass], h = r.history[klass]
-            guard t > 0 || h > 0 else { continue }
-            var detail = klass.livesInTree ? "\(t) in tree, \(h) commits" : "\(h) commits"
-            if let first = r.firstIntroduced[klass.rawValue] { detail += "; first introduced in \(first)" }
-            lines.append("  \(klass.rawValue.padding(toLength: 18, withPad: " ", startingAt: 0)) \(detail)")
-        }
+        lines.append(contentsOf: DisclosureClass.allCases.compactMap { classLine($0, readiness: r) })
         if r.tree.isEmpty && r.history.isEmpty { lines.append("  no findings") }
         let justifiedHistory = analysis.history?.justifiedAddresses ?? 0
         if !analysis.justifiedInTree.isEmpty || justifiedHistory > 0 {

@@ -226,39 +226,10 @@ extension FallbackVisitor {
         let arguments = call.arguments.filter { $0.label == nil }.map(\.expression)
         let unlabelled = arguments.count == call.arguments.count
 
-        func argument(_ index: Int) -> FallbackBounds {
-            bounds(of: arguments[index], before: offset, depth: depth, following: following)
-        }
-
         if let name = FallbackTypes.freeFunctionName(of: call.calledExpression), unlabelled {
-            // `Double(count)` is a number of ordinary size. `Double(x)` is `x`.
-            if call.calledExpression.is(DeclReferenceExprSyntax.self),
-               FallbackTypes.floatingPointTypeNames.contains(name) || genericNames.contains(name),
-               arguments.count == 1 {
-                switch evaluate(arguments[0]) {
-                case .unknown: return .constant(nonNegative: false)
-                case .literal, .finite, .carriesNaN: return argument(0)
-                }
-            }
-            if name == "min" || name == "max", arguments.count == 2 {
-                return Self.extremum(name, first: argument(0), second: argument(1))
-            }
-            if name == "abs" || name == "fabs", arguments.count == 1 {
-                return argument(0).magnitude
-            }
-            if Self.roundingFunctions.contains(name), arguments.count == 1 {
-                return argument(0)
-            }
-            if Self.logarithms.contains(name), arguments.count == 1 {
-                // The logarithm of a finite value that is zero or more is at most
-                // about 709, and is a number. It is `-infinity` at zero, so it has
-                // no lower bound of its own.
-                let value = argument(0)
-                let finite = value.hasUpper || isCheckedFinite(arguments[0], before: offset)
-                guard value.isNumber, value.isNonNegative, finite else { return .unknown }
-                return FallbackBounds(isNumber: true, hasLower: false, hasUpper: true, isNonNegative: false)
-            }
-            return .unknown
+            return bounds(
+                ofFreeFunction: name, call: call, arguments: arguments,
+                before: offset, depth: depth, following: following)
         }
 
         guard let callee = call.calledExpression.as(MemberAccessExprSyntax.self),
@@ -283,6 +254,50 @@ extension FallbackVisitor {
         default:
             return .unknown
         }
+    }
+
+    /// The bounds of a call to a free function with unlabelled arguments: a floating-point
+    /// conversion, `min`/`max`, `abs`, a rounding function or a logarithm.
+    private func bounds(
+        ofFreeFunction name: String,
+        call: FunctionCallExprSyntax,
+        arguments: [ExprSyntax],
+        before offset: Int,
+        depth: Int,
+        following: Set<String>
+    ) -> FallbackBounds {
+        func argument(_ index: Int) -> FallbackBounds {
+            bounds(of: arguments[index], before: offset, depth: depth, following: following)
+        }
+
+        // `Double(count)` is a number of ordinary size. `Double(x)` is `x`.
+        if call.calledExpression.is(DeclReferenceExprSyntax.self),
+           FallbackTypes.floatingPointTypeNames.contains(name) || genericNames.contains(name),
+           arguments.count == 1 {
+            switch evaluate(arguments[0]) {
+            case .unknown: return .constant(nonNegative: false)
+            case .literal, .finite, .carriesNaN: return argument(0)
+            }
+        }
+        if name == "min" || name == "max", arguments.count == 2 {
+            return Self.extremum(name, first: argument(0), second: argument(1))
+        }
+        if name == "abs" || name == "fabs", arguments.count == 1 {
+            return argument(0).magnitude
+        }
+        if Self.roundingFunctions.contains(name), arguments.count == 1 {
+            return argument(0)
+        }
+        if Self.logarithms.contains(name), arguments.count == 1 {
+            // The logarithm of a finite value that is zero or more is at most
+            // about 709, and is a number. It is `-infinity` at zero, so it has
+            // no lower bound of its own.
+            let value = argument(0)
+            let finite = value.hasUpper || isCheckedFinite(arguments[0], before: offset)
+            guard value.isNumber, value.isNonNegative, finite else { return .unknown }
+            return FallbackBounds(isNumber: true, hasLower: false, hasUpper: true, isNonNegative: false)
+        }
+        return .unknown
     }
 
     /// True if `expr` is a value `isFinite` was tested on before `offset`.
@@ -337,6 +352,17 @@ extension FallbackVisitor {
                 .meet(bounds(ofRun: otherwise, before: offset, depth: depth + 1, following: following))
         }
 
+        guard let terms = Self.arithmeticTerms(of: elements) else { return .unknown }
+        let (operands, operators) = terms
+        guard operands.count == operators.count + 1 else { return .unknown }
+        let values = operands.map { bounds(of: $0, before: offset, depth: depth + 1, following: following) }
+
+        return Self.arithmeticBounds(operands: operands, operators: operators, values: values)
+    }
+
+    /// The operands and operators of an alternating run, or `nil` if any operator is not
+    /// one of `+ - * /`.
+    private static func arithmeticTerms(of elements: [ExprSyntax]) -> ([ExprSyntax], [String])? {
         var operands: [ExprSyntax] = []
         var operators: [String] = []
         for (index, element) in elements.enumerated() {
@@ -347,12 +373,18 @@ extension FallbackVisitor {
                 operators.append(op.operator.text)
             } else {
                 // `??`, a comparison, a cast, an assignment: not arithmetic.
-                return .unknown
+                return nil
             }
         }
-        guard operands.count == operators.count + 1 else { return .unknown }
-        let values = operands.map { bounds(of: $0, before: offset, depth: depth + 1, following: following) }
+        return (operands, operators)
+    }
 
+    /// The bounds of an arithmetic run, given the bounds of each of its operands.
+    private static func arithmeticBounds(
+        operands: [ExprSyntax],
+        operators: [String],
+        values: [FallbackBounds]
+    ) -> FallbackBounds {
         // A lone quotient of two values that are zero or more is zero or more — or a
         // NaN, which an `isFinite` on the result's name is left to exclude.
         if operators == ["/"], !FallbackTypes.isNonZeroNumericLiteral(operands[1]) {
@@ -401,20 +433,8 @@ extension FallbackVisitor {
                 || parent.is(ClosureExprSyntax.self) || parent.is(AccessorDeclSyntax.self) {
                 break
             }
-            if let enclosing = parent.as(IfExprSyntax.self), child.id == Syntax(enclosing.body).id {
-                for condition in enclosing.conditions {
-                    guard case .expression(let expr) = condition.condition else { continue }
-                    readArm(FallbackDerivedFactCollector.conjuncts(of: expr), into: &found)
-                }
-                armStart = enclosing.body.positionAfterSkippingLeadingTrivia.utf8Offset
-            }
-            // `condition ? node : other`, unfolded: the condition is what precedes
-            // the `?` in the enclosing sequence, after any assignment.
-            if let ternary = parent.as(UnresolvedTernaryExprSyntax.self),
-               child.id == Syntax(ternary.thenExpression).id,
-               let sequence = ternary.parent?.parent?.as(SequenceExprSyntax.self) {
-                readArm(Self.conjuncts(before: ternary, in: sequence), into: &found)
-                armStart = ternary.positionAfterSkippingLeadingTrivia.utf8Offset
+            if let start = readEnclosingArm(parent, from: child, into: &found) {
+                armStart = start
             }
             child = parent
         }
@@ -423,6 +443,34 @@ extension FallbackVisitor {
         guard let armStart else { return found }
         let use = node.positionAfterSkippingLeadingTrivia.utf8Offset
         return found.filter { !isWritten($0.key, from: armStart, before: use) }
+    }
+
+    /// Reads the condition of the arm `parent` guards, if `child` is that arm — an `if`
+    /// body or the second operand of an unfolded ternary.
+    ///
+    /// - Returns: Where the arm begins, or `nil` if `child` is not a guarded arm of `parent`.
+    private func readEnclosingArm(
+        _ parent: Syntax,
+        from child: Syntax,
+        into found: inout [String: Set<FallbackGuardFacts.Kind>]
+    ) -> Int? {
+        var armStart: Int?
+        if let enclosing = parent.as(IfExprSyntax.self), child.id == Syntax(enclosing.body).id {
+            for condition in enclosing.conditions {
+                guard case .expression(let expr) = condition.condition else { continue }
+                readArm(FallbackDerivedFactCollector.conjuncts(of: expr), into: &found)
+            }
+            armStart = enclosing.body.positionAfterSkippingLeadingTrivia.utf8Offset
+        }
+        // `condition ? node : other`, unfolded: the condition is what precedes
+        // the `?` in the enclosing sequence, after any assignment.
+        if let ternary = parent.as(UnresolvedTernaryExprSyntax.self),
+           child.id == Syntax(ternary.thenExpression).id,
+           let sequence = ternary.parent?.parent?.as(SequenceExprSyntax.self) {
+            readArm(Self.conjuncts(before: ternary, in: sequence), into: &found)
+            armStart = ternary.positionAfterSkippingLeadingTrivia.utf8Offset
+        }
+        return armStart
     }
 
     /// The conjuncts of the condition that precedes `ternary` in `sequence`.

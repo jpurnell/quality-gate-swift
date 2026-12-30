@@ -111,14 +111,68 @@ struct Dashboard: AsyncParsableCommand {
         return "\(yearStr)-W\(weekStr)"
     }
 
-    func run() async throws {
-        var configuration: Configuration
+    /// The corpus manifest, or an empty one (logged) when it cannot be read.
+    private static func loadManifest(from reader: CorpusReader) -> CorpusManifest {
         do {
-            configuration = try Configuration.load(from: config)
+            return try reader.loadManifest()
+        } catch {
+            Self.logger.warning("Failed to load corpus manifest: \(error.localizedDescription, privacy: .public)")
+            return CorpusManifest()
+        }
+    }
+
+    /// Prints one project's detail (or its JSON) for `--project`.
+    private func printProjectDetail(
+        _ projectID: String, allRuns: [String: [TimestampedRun]], manifest: CorpusManifest
+    ) throws {
+        let runs = allRuns[projectID] ?? []
+        guard !runs.isEmpty else {
+            print("[dashboard] No data found for project: \(projectID)")
+            throw ExitCode(1)
+        }
+        let lifecycle = manifest.lifecycle(for: projectID)
+        let projectSummary = ProjectSummary.compute(projectID: projectID, from: runs, lifecycle: lifecycle)
+        let trends = TrendComputer.dailyPassRate(from: runs)
+
+        if outputFormat == "json" {
+            let portfolio = PortfolioSummary.compute(from: [projectSummary])
+            print(DashboardRenderer.renderJSON(portfolio: portfolio, projects: [projectSummary]))
+        } else {
+            print(DashboardRenderer.renderProjectDetail(projectSummary, trends: trends))
+        }
+    }
+
+    /// Where the HTML report goes when `--output` is not given: the pulse's own directory in
+    /// the corpus, created if needed.
+    private func defaultReportPath(pulse: InstitutionalPulse?, corpusPath effectiveCorpusPath: String) throws -> String {
+        let pulseLabel = pulse?.label ?? pulse?.weekLabel ?? isoWeekLabel(for: Date())
+        let pulseDir = "\(effectiveCorpusPath)/pulse/\(pulseLabel)"
+        // The label can come from a pulse file in the corpus, not only from the date, so
+        // a label of `../x` would write outside `pulse/`. Refused rather than trusted.
+        guard RunEnvironment.path(
+            URL(fileURLWithPath: pulseDir), isInside: URL(fileURLWithPath: "\(effectiveCorpusPath)/pulse")
+        ), !pulseLabel.contains("/") else {
+            throw ValidationError("Pulse label '\(pulseLabel)' is not a single directory name.")
+        }
+        let fm = FileManager.default
+        if !fm.fileExists(atPath: pulseDir) { // SAFETY: pulseDir constructed from config corpus path + date-derived label
+            try fm.createDirectory(atPath: pulseDir, withIntermediateDirectories: true) // SAFETY: creates subdirectory within configured corpus
+        }
+        return "\(pulseDir)/REPORT_\(pulseLabel).html" // SAFETY: child of configured corpus path
+    }
+
+    /// The configuration at `--config`, or the defaults (logged) when it cannot be read.
+    private func loadConfiguration() -> Configuration {
+        do {
+            return try Configuration.load(from: config)
         } catch {
             Self.logger.warning("Failed to load configuration from \(config, privacy: .public): \(error.localizedDescription, privacy: .public)")
-            configuration = Configuration()
+            return Configuration()
         }
+    }
+
+    func run() async throws {
+        let configuration = loadConfiguration()
 
         let effectiveCorpusPath = try ConfiguredCorpus.path(
             flag: corpusPath, configuration: configuration, tag: "dashboard")
@@ -144,30 +198,10 @@ struct Dashboard: AsyncParsableCommand {
 
         let allRuns = histories.runs
 
-        let manifest: CorpusManifest
-        do {
-            manifest = try reader.loadManifest()
-        } catch {
-            Self.logger.warning("Failed to load corpus manifest: \(error.localizedDescription, privacy: .public)")
-            manifest = CorpusManifest()
-        }
+        let manifest = Self.loadManifest(from: reader)
 
         if let projectID = project {
-            let runs = allRuns[projectID] ?? []
-            guard !runs.isEmpty else {
-                print("[dashboard] No data found for project: \(projectID)")
-                throw ExitCode(1)
-            }
-            let lifecycle = manifest.lifecycle(for: projectID)
-            let projectSummary = ProjectSummary.compute(projectID: projectID, from: runs, lifecycle: lifecycle)
-            let trends = TrendComputer.dailyPassRate(from: runs)
-
-            if outputFormat == "json" {
-                let portfolio = PortfolioSummary.compute(from: [projectSummary])
-                print(DashboardRenderer.renderJSON(portfolio: portfolio, projects: [projectSummary]))
-            } else {
-                print(DashboardRenderer.renderProjectDetail(projectSummary, trends: trends))
-            }
+            try printProjectDetail(projectID, allRuns: allRuns, manifest: manifest)
             return
         }
 
@@ -188,25 +222,7 @@ struct Dashboard: AsyncParsableCommand {
 
         if exportHtml {
             let html = HTMLReportRenderer.render(portfolio: portfolio, projects: projects, pulse: pulse, sunsetProjectIDs: sunsetIDs)
-            let outputPath: String
-            if let output {
-                outputPath = output
-            } else {
-                let pulseLabel = pulse?.label ?? pulse?.weekLabel ?? isoWeekLabel(for: Date())
-                let pulseDir = "\(effectiveCorpusPath)/pulse/\(pulseLabel)"
-                // The label can come from a pulse file in the corpus, not only from the date, so
-                // a label of `../x` would write outside `pulse/`. Refused rather than trusted.
-                guard RunEnvironment.path(
-                    URL(fileURLWithPath: pulseDir), isInside: URL(fileURLWithPath: "\(effectiveCorpusPath)/pulse")
-                ), !pulseLabel.contains("/") else {
-                    throw ValidationError("Pulse label '\(pulseLabel)' is not a single directory name.")
-                }
-                let fm = FileManager.default
-                if !fm.fileExists(atPath: pulseDir) { // SAFETY: pulseDir constructed from config corpus path + date-derived label
-                    try fm.createDirectory(atPath: pulseDir, withIntermediateDirectories: true) // SAFETY: creates subdirectory within configured corpus
-                }
-                outputPath = "\(pulseDir)/REPORT_\(pulseLabel).html" // SAFETY: child of configured corpus path
-            }
+            let outputPath = try output ?? defaultReportPath(pulse: pulse, corpusPath: effectiveCorpusPath)
             try Data(html.utf8).write(to: URL(fileURLWithPath: outputPath)) // SAFETY: writes to configured corpus or user-specified path
             print("[dashboard] HTML report written to \(outputPath)")
             return

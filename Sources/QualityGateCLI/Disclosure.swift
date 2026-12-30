@@ -86,21 +86,11 @@ struct Disclosure: AsyncParsableCommand {
         let kept = environment.filter { Self.hookVariables.contains($0.key) }
         let outcome: HookOutcome
         if let path {
-            let text: String
-            do { text = try String(contentsOfFile: path, encoding: .utf8) } catch {
-                Self.logger.error("commit message not readable: \(error.localizedDescription, privacy: .public)")
-                // Enforcing, a message that could not be read was not checked: refuse rather than wave it through.
-                if configuration.disclosure.enforcement == .enforce {
-                    print("error: disclosure: the commit message could not be read, so it was not checked")
-                    throw ExitCode(1)
-                }
+            guard let checked = try commitMessageOutcome(
+                at: path, configuration: configuration, environment: environment, gitEnvironment: kept) else {
                 return
             }
-            let git = GitRepository(root: configuration.resolvedProjectRoot.path, environment: kept)
-            let identity = configuration.disclosure.enforcement == .off ? (author: nil, committer: nil) : git.pendingIdentities()
-            outcome = DisclosureHook.commitMessage(
-                text, author: identity.author, committer: identity.committer, configuration: configuration,
-                machine: LiveMachine(), environment: environment)
+            outcome = checked
         } else {
             outcome = DisclosureHook.staged(
                 configuration: configuration, machine: LiveMachine(), environment: environment, gitEnvironment: kept)
@@ -111,6 +101,30 @@ struct Disclosure: AsyncParsableCommand {
             if d.severity != .note, let fix = d.suggestedFix { print("  fix: \(fix)") }
         }
         if outcome.exitCode != 0 { throw ExitCode(outcome.exitCode) }
+    }
+
+    /// `--commit-msg`: checks the message at `path`.
+    ///
+    /// - Returns: `nil` when the message could not be read and enforcement is not on, so the hook passes it.
+    private func commitMessageOutcome(
+        at path: String, configuration: Configuration,
+        environment: [String: String], gitEnvironment kept: [String: String]
+    ) throws -> HookOutcome? {
+        let text: String
+        do { text = try String(contentsOfFile: path, encoding: .utf8) } catch {
+            Self.logger.error("commit message not readable: \(error.localizedDescription, privacy: .public)")
+            // Enforcing, a message that could not be read was not checked: refuse rather than wave it through.
+            if configuration.disclosure.enforcement == .enforce {
+                print("error: disclosure: the commit message could not be read, so it was not checked")
+                throw ExitCode(1)
+            }
+            return nil
+        }
+        let git = GitRepository(root: configuration.resolvedProjectRoot.path, environment: kept)
+        let identity = configuration.disclosure.enforcement == .off ? (author: nil, committer: nil) : git.pendingIdentities()
+        return DisclosureHook.commitMessage(
+            text, author: identity.author, committer: identity.committer, configuration: configuration,
+            machine: LiveMachine(), environment: environment)
     }
 
     /// `--refresh-names`: asks GitHub which of the owner's repositories are public (the only request that leaves this machine)

@@ -529,6 +529,25 @@ extension ExternalInput {
         ) -> Trace? {
             let labels = arguments.map(\.label)
             let baseText = ExternalInput.render(base)
+            if let found = recogniseLocalRead(baseText, method, arguments, labels: labels, step) {
+                return found
+            }
+            if let found = recogniseNetworkRead(baseText, method, labels: labels, step) {
+                return found
+            }
+            if method == "decode", let bytes = arguments.first(where: { $0.label == "from" }) {
+                if case .external(let traced)? = derive(bytes.value, in: scope, step.deeper()) {
+                    return traced
+                }
+                return trace(.decodedValue, "decode(_:from:)", step)
+            }
+            return nil
+        }
+
+        /// The method calls that read the environment, an MCP argument, or a file.
+        private func recogniseLocalRead(
+            _ baseText: String, _ method: String, _ arguments: [Argument], labels: [String?], _ step: Step
+        ) -> Trace? {
             if baseText == "Environment", method == "get" {
                 return trace(.environment, "Environment.get", step)
             }
@@ -542,6 +561,13 @@ extension ExternalInput {
                 || (method == "contents" && labels.first == "atPath") {
                 return trace(.fileBytes, "\(method)(\(labels.first.flatMap { $0 } ?? ""):)", step)
             }
+            return nil
+        }
+
+        /// The method calls that read bytes from a network session or a NIO buffer.
+        private func recogniseNetworkRead(
+            _ baseText: String, _ method: String, labels: [String?], _ step: Step
+        ) -> Trace? {
             if Self.sessionCalls.contains(method), let label = labels.first.flatMap({ $0 }),
                label == "from" || label == "for", baseText.lowercased().contains("session") {
                 return trace(.networkBytes, "\(baseText).\(method)(\(label):)", step)
@@ -551,12 +577,6 @@ extension ExternalInput {
             }
             if Self.nioGets.contains(method), labels.first == "at" {
                 return trace(.networkBytes, "\(method)(at:)", step)
-            }
-            if method == "decode", let bytes = arguments.first(where: { $0.label == "from" }) {
-                if case .external(let traced)? = derive(bytes.value, in: scope, step.deeper()) {
-                    return traced
-                }
-                return trace(.decodedValue, "decode(_:from:)", step)
             }
             return nil
         }

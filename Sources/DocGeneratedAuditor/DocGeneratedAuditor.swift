@@ -161,57 +161,9 @@ public struct DocGeneratedAuditor: QualityChecker, Sendable {
             }
 
             for region in scan.regions {
-                coverage.regionsFound += 1
-                guard let generator = RegionGeneratorRegistry.generator(for: region.id) else {
-                    coverage.unknownIDs += 1
-                    diagnostics.append(Diagnostic(
-                        severity: .error,
-                        message: "No generator is registered for region `\(region.id)`. "
-                            + "A region nothing can regenerate reads as governed and is not.",
-                        filePath: document.url.path,
-                        lineNumber: region.openingLine,
-                        ruleId: "doc-generated.region-unknown-id",
-                        suggestedFix: "Correct the id, remove the delimiters, or contribute a "
-                            + "`RegionGenerator` conformance for `\(region.id)`."))
-                    continue
-                }
-                usedGenerators.insert(generator.id)
-
-                let generated: String
-                do {
-                    generated = try generator.generate(
-                        projectRoot: projectRoot,
-                        currentBody: region.body,
-                        configuration: configuration)
-                } catch let error as RegionGeneratorError {
-                    guard case .ungeneratable(let reason) = error else { continue }
-                    Self.logger.notice("Region '\(region.id, privacy: .public)' is ungeneratable: \(reason, privacy: .public)")
-                    diagnostics.append(Diagnostic(
-                        severity: .error,
-                        message: "Region `\(region.id)` could not be regenerated: \(reason) "
-                            + "↳ derived from: \(generator.derivedFrom)",
-                        filePath: document.url.path,
-                        lineNumber: region.openingLine,
-                        ruleId: "doc-generated.region-ungeneratable",
-                        suggestedFix: "Supply what the generator needs, or remove the region. "
-                            + "A regeneration that never happened is not a match."))
-                    continue
-                } catch {
-                    Self.logger.error("Generator '\(generator.id, privacy: .public)' threw: \(error.localizedDescription, privacy: .public)")
-                    diagnostics.append(Diagnostic(
-                        severity: .error,
-                        message: "Generator `\(generator.id)` failed: \(error.localizedDescription) "
-                            + "↳ derived from: \(generator.derivedFrom)",
-                        filePath: document.url.path,
-                        lineNumber: region.openingLine,
-                        ruleId: "doc-generated.generator-failed"))
-                    continue
-                }
-
-                coverage.regionsRegenerated += 1
-                diagnostics += Self.staleness(
-                    region: region, generated: generated, generator: generator,
-                    document: document)
+                diagnostics += checkRegion(
+                    region, in: document, projectRoot: projectRoot, configuration: configuration,
+                    coverage: &coverage, usedGenerators: &usedGenerators)
             }
 
             diagnostics += SelfContradictionRule.contradictions(in: contents).map { contradiction in
@@ -239,6 +191,68 @@ public struct DocGeneratedAuditor: QualityChecker, Sendable {
             status: failed ? .failed : .passed,
             diagnostics: diagnostics,
             duration: ContinuousClock.now - started)
+    }
+
+    /// Regenerates one region and compares it with what the document holds.
+    ///
+    /// - Returns: The region's findings: an unknown id, a generator that could not or did
+    ///   not run, or each stale line.
+    private func checkRegion(
+        _ region: GeneratedRegion,
+        in document: GovernedDocument,
+        projectRoot: URL,
+        configuration: Configuration,
+        coverage: inout RegionCoverage,
+        usedGenerators: inout Set<String>
+    ) -> [Diagnostic] {
+        coverage.regionsFound += 1
+        guard let generator = RegionGeneratorRegistry.generator(for: region.id) else {
+            coverage.unknownIDs += 1
+            return [Diagnostic(
+                severity: .error,
+                message: "No generator is registered for region `\(region.id)`. "
+                    + "A region nothing can regenerate reads as governed and is not.",
+                filePath: document.url.path,
+                lineNumber: region.openingLine,
+                ruleId: "doc-generated.region-unknown-id",
+                suggestedFix: "Correct the id, remove the delimiters, or contribute a "
+                    + "`RegionGenerator` conformance for `\(region.id)`.")]
+        }
+        usedGenerators.insert(generator.id)
+
+        let generated: String
+        do {
+            generated = try generator.generate(
+                projectRoot: projectRoot,
+                currentBody: region.body,
+                configuration: configuration)
+        } catch let error as RegionGeneratorError {
+            guard case .ungeneratable(let reason) = error else { return [] }
+            Self.logger.notice("Region '\(region.id, privacy: .public)' is ungeneratable: \(reason, privacy: .public)")
+            return [Diagnostic(
+                severity: .error,
+                message: "Region `\(region.id)` could not be regenerated: \(reason) "
+                    + "↳ derived from: \(generator.derivedFrom)",
+                filePath: document.url.path,
+                lineNumber: region.openingLine,
+                ruleId: "doc-generated.region-ungeneratable",
+                suggestedFix: "Supply what the generator needs, or remove the region. "
+                    + "A regeneration that never happened is not a match.")]
+        } catch {
+            Self.logger.error("Generator '\(generator.id, privacy: .public)' threw: \(error.localizedDescription, privacy: .public)")
+            return [Diagnostic(
+                severity: .error,
+                message: "Generator `\(generator.id)` failed: \(error.localizedDescription) "
+                    + "↳ derived from: \(generator.derivedFrom)",
+                filePath: document.url.path,
+                lineNumber: region.openingLine,
+                ruleId: "doc-generated.generator-failed")]
+        }
+
+        coverage.regionsRegenerated += 1
+        return Self.staleness(
+            region: region, generated: generated, generator: generator,
+            document: document)
     }
 
     /// One finding per wrong row, rather than one finding per stale region.

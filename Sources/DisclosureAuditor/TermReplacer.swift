@@ -74,29 +74,30 @@ struct TermReplacer: Equatable, Sendable {
         var changed = false
         while index < bytes.count {
             let byte = bytes[index]
-            if starts[Int(byte)] {
-                var advanced = false
-                for rule in rules where rule.term[0] == byte {
-                    let end = index + rule.term.count
-                    guard end <= bytes.count, bytes[index..<end].elementsEqual(rule.term) else { continue }
-                    let clearBefore = index == 0 || !Self.continuesName(bytes[index - 1])
-                    let clearAfter = end == bytes.count || !Self.continuesName(bytes[end])
-                    if clearBefore, clearAfter {
-                        out.append(contentsOf: rule.text)
-                        outcome.replaced[rule.ordinal, default: 0] += 1
-                        index = end
-                        advanced = true
-                        changed = true
-                        break
-                    }
-                    outcome.neighboursLeft[rule.ordinal, default: 0] += 1
-                }
-                if advanced { continue }
+            if starts[Int(byte)], let rule = replacement(at: index, in: bytes, outcome: &outcome) {
+                out.append(contentsOf: rule.text)
+                outcome.replaced[rule.ordinal, default: 0] += 1
+                index += rule.term.count
+                changed = true
+                continue
             }
             out.append(byte)
             index += 1
         }
         if changed { outcome.bytes = out }
         return outcome
+    }
+
+    /// The longest rule whose term stands as a whole name at `index`, counting each neighbour passed over on the way.
+    private func replacement(at index: Int, in bytes: [UInt8], outcome: inout Outcome) -> ScrubReplacement? {
+        for rule in rules where rule.term[0] == bytes[index] {
+            let end = index + rule.term.count
+            guard end <= bytes.count, bytes[index..<end].elementsEqual(rule.term) else { continue }
+            let clearBefore = index == 0 || !Self.continuesName(bytes[index - 1])
+            let clearAfter = end == bytes.count || !Self.continuesName(bytes[end])
+            if clearBefore, clearAfter { return rule }
+            outcome.neighboursLeft[rule.ordinal, default: 0] += 1
+        }
+        return nil
     }
 }

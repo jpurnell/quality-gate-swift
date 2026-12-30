@@ -89,21 +89,7 @@ extension FallbackVisitor {
             return nanCarriedKeys(of: only.expression, genericNames: genericNames, depth: next)
         }
         if let call = expr.as(FunctionCallExprSyntax.self) {
-            if let name = FallbackTypes.freeFunctionName(of: call.calledExpression),
-               call.arguments.count == 1,
-               let only = call.arguments.first,
-               only.label == nil,
-               nanCarryingFunctions.contains(name)
-                || FallbackTypes.floatingPointTypeNames.contains(name)
-                || genericNames.contains(name) {
-                return nanCarriedKeys(of: only.expression, genericNames: genericNames, depth: next)
-            }
-            if let callee = call.calledExpression.as(MemberAccessExprSyntax.self),
-               callee.declName.baseName.text == "rounded" || callee.declName.baseName.text == "squareRoot",
-               let base = callee.base {
-                return nanCarriedKeys(of: base, genericNames: genericNames, depth: next)
-            }
-            return []
+            return nanCarriedKeys(ofCall: call, genericNames: genericNames, depth: next)
         }
         if let member = expr.as(MemberAccessExprSyntax.self),
            member.declName.baseName.text == "magnitude",
@@ -116,6 +102,30 @@ extension FallbackVisitor {
             return []
         }
         return [key]
+    }
+
+    /// What a call carries a NaN from: the one argument of a NaN-carrying function or a
+    /// floating-point conversion, or the receiver of `.rounded()` / `.squareRoot()`.
+    private static func nanCarriedKeys(
+        ofCall call: FunctionCallExprSyntax,
+        genericNames: Set<String>,
+        depth next: Int
+    ) -> Set<String> {
+        if let name = FallbackTypes.freeFunctionName(of: call.calledExpression),
+           call.arguments.count == 1,
+           let only = call.arguments.first,
+           only.label == nil,
+           nanCarryingFunctions.contains(name)
+            || FallbackTypes.floatingPointTypeNames.contains(name)
+            || genericNames.contains(name) {
+            return nanCarriedKeys(of: only.expression, genericNames: genericNames, depth: next)
+        }
+        if let callee = call.calledExpression.as(MemberAccessExprSyntax.self),
+           callee.declName.baseName.text == "rounded" || callee.declName.baseName.text == "squareRoot",
+           let base = callee.base {
+            return nanCarriedKeys(of: base, genericNames: genericNames, depth: next)
+        }
+        return []
     }
 
     private static let nanCarryingOperators: Set<String> = ["+", "-", "*", "/"]

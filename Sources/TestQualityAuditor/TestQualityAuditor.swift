@@ -332,6 +332,16 @@ public struct TestQualityAuditor: QualityChecker, Sendable {
     /// - Parameter projectRoot: The package root.
     /// - Returns: One warning per uncovered candidate, ordered by file then line.
     static func propertyCoverageDiagnostics(projectRoot: String) -> [Diagnostic] {
+        let (candidates, calls) = propertyCandidates(projectRoot: projectRoot)
+        guard !candidates.isEmpty else { return [] }
+        return PropertyCoverage.findings(
+            candidates: candidates, calls: calls, coveredDirectly: coveredByPropertyTests(projectRoot: projectRoot))
+    }
+
+    /// The shape-bearing functions in the source trees, and who calls what among them.
+    private static func propertyCandidates(
+        projectRoot: String
+    ) -> (candidates: [PropertyCoverage.Candidate], calls: [String: Set<String>]) {
         var candidates: [PropertyCoverage.Candidate] = []
         var calls: [String: Set<String>] = [:]
 
@@ -349,8 +359,11 @@ public struct TestQualityAuditor: QualityChecker, Sendable {
                 }
             }
         }
-        guard !candidates.isEmpty else { return [] }
+        return (candidates, calls)
+    }
 
+    /// The symbols named inside property-shaped tests under `Tests/`.
+    private static func coveredByPropertyTests(projectRoot: String) -> Set<String> {
         var covered: Set<String> = []
         let tests = URL(fileURLWithPath: projectRoot).appendingPathComponent("Tests")
         for entry in FileTreeWalker(root: tests, options: [.skipsHiddenFiles])
@@ -360,9 +373,7 @@ public struct TestQualityAuditor: QualityChecker, Sendable {
             guard let text = SourceFileReader.read(url, checker: "test-quality") else { continue }
             covered.formUnion(PropertyCoverage.propertyCoveredSymbols(inTestSource: text))
         }
-
-        return PropertyCoverage.findings(
-            candidates: candidates, calls: calls, coveredDirectly: covered)
+        return covered
     }
 }
 

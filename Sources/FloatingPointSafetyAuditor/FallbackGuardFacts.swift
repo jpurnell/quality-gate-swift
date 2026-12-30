@@ -430,25 +430,53 @@ final class FallbackGuardFactCollector: SyntaxVisitor {
         rhsThreshold: NumericLiteralFacts.Threshold?,
         at node: some SyntaxProtocol
     ) {
-        let tested: ExprSyntax?
-        switch text {
-        case "!=", "==":
-            tested = rhsThreshold == .zero ? lhs : (lhsThreshold == .zero ? rhs : nil)
-        case ">":
-            tested = rhsThreshold == nil ? nil : lhs
-        case "<":
-            tested = lhsThreshold == nil ? nil : rhs
-        case ">=":
-            tested = rhsThreshold == .positive ? lhs : (lhsThreshold == .zero ? rhs : nil)
-        case "<=":
-            tested = lhsThreshold == .positive ? rhs : (rhsThreshold == .zero ? lhs : nil)
-        default:
-            tested = nil
-        }
+        let tested = Self.testedOperand(
+            operator: text, lhs: lhs, rhs: rhs,
+            lhsThreshold: lhsThreshold, rhsThreshold: rhsThreshold)
         guard let tested else { return }
         let value = magnitudeArgument(of: tested) ?? tested
         if let subject = key(of: value) {
             record(subject, .nonZero, at: node)
+        }
+    }
+
+    /// The operand a comparison proves nonzero, or `nil` if it proves nothing about zero.
+    private static func testedOperand(
+        operator text: String,
+        lhs: ExprSyntax?,
+        rhs: ExprSyntax?,
+        lhsThreshold: NumericLiteralFacts.Threshold?,
+        rhsThreshold: NumericLiteralFacts.Threshold?
+    ) -> ExprSyntax? {
+        switch text {
+        case "!=", "==":
+            return rhsThreshold == .zero ? lhs : (lhsThreshold == .zero ? rhs : nil)
+        case ">", "<", ">=", "<=":
+            return orderedOperand(
+                operator: text, lhs: lhs, rhs: rhs,
+                lhsThreshold: lhsThreshold, rhsThreshold: rhsThreshold)
+        default:
+            return nil
+        }
+    }
+
+    /// `testedOperand` for the four ordering comparisons.
+    private static func orderedOperand(
+        operator text: String,
+        lhs: ExprSyntax?,
+        rhs: ExprSyntax?,
+        lhsThreshold: NumericLiteralFacts.Threshold?,
+        rhsThreshold: NumericLiteralFacts.Threshold?
+    ) -> ExprSyntax? {
+        switch text {
+        case ">":
+            return rhsThreshold == nil ? nil : lhs
+        case "<":
+            return lhsThreshold == nil ? nil : rhs
+        case ">=":
+            return rhsThreshold == .positive ? lhs : (lhsThreshold == .zero ? rhs : nil)
+        default: // "<="
+            return lhsThreshold == .positive ? rhs : (rhsThreshold == .zero ? lhs : nil)
         }
     }
 

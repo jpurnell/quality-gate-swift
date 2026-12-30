@@ -209,41 +209,53 @@ public final class ScrubTransform {
     /// The commands to write in place of `event`.
     public func apply(_ event: FastExportEvent) throws -> [FastExportEvent] {
         switch event {
-        case .blob(var blob):
-            guard extractPrefix == nil, plan.replacesTerms else { return [event] }
-            if blob.data.prefix(8192).contains(0) {
-                report.blobsSkippedBinary += 1
-            } else if blob.data.count > plan.maximumBlobBytes {
-                report.blobsSkippedLarge += 1
-            } else {
-                blob.data = replace(blob.data)
-            }
-            return [.blob(blob)]
+        case .blob(let blob): return applyBlob(blob)
         case .commit(let commit): return try apply(commit)
-        case .tag(var tag):
-            if let from = tag.from {
-                guard let target = resolve(from) else {
-                    lose("refs/tags/" + tag.name)
-                    return []
-                }
-                tag.from = target
-            }
-            restore("refs/tags/" + tag.name)
-            if extractPrefix == nil {
-                tag.message = message(tag.message)
-                tag.tagger = identity(tag.tagger)
-            }
-            return [.tag(tag)]
-        case .reset(var reset):
-            guard let from = reset.from else { return [event] }
+        case .tag(let tag): return applyTag(tag)
+        case .reset(let reset): return applyReset(reset)
+        }
+    }
+
+    private func applyBlob(_ original: FastExportBlob) -> [FastExportEvent] {
+        guard extractPrefix == nil, plan.replacesTerms else { return [.blob(original)] }
+        var blob = original
+        if blob.data.prefix(8192).contains(0) {
+            report.blobsSkippedBinary += 1
+        } else if blob.data.count > plan.maximumBlobBytes {
+            report.blobsSkippedLarge += 1
+        } else {
+            blob.data = replace(blob.data)
+        }
+        return [.blob(blob)]
+    }
+
+    private func applyTag(_ original: FastExportTag) -> [FastExportEvent] {
+        var tag = original
+        if let from = tag.from {
             guard let target = resolve(from) else {
-                lose(reset.ref)
+                lose("refs/tags/" + tag.name)
                 return []
             }
-            restore(reset.ref)
-            reset.from = target
-            return [.reset(reset)]
+            tag.from = target
         }
+        restore("refs/tags/" + tag.name)
+        if extractPrefix == nil {
+            tag.message = message(tag.message)
+            tag.tagger = identity(tag.tagger)
+        }
+        return [.tag(tag)]
+    }
+
+    private func applyReset(_ original: FastExportReset) -> [FastExportEvent] {
+        guard let from = original.from else { return [.reset(original)] }
+        guard let target = resolve(from) else {
+            lose(original.ref)
+            return []
+        }
+        restore(original.ref)
+        var reset = original
+        reset.from = target
+        return [.reset(reset)]
     }
 
     /// A tag ref has nothing to point at. Counted only if nothing creates it again: git exports a commit reachable from a tag

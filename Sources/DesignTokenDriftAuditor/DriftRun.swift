@@ -152,25 +152,29 @@ struct DriftRun {
     private mutating func scan(tokenFiles: Set<String>, paletteFiles: Set<String>) {
         for path in files.relativePaths {
             let isSwift = files.isSwift(path)
-            let isStyle = files.isCSS(path) || files.isHTML(path)
-            guard isSwift || (isStyle && inCSSScope(path)) else { continue }
+            guard isSwift || isStyleInScope(path) else { continue }
             if tokenFiles.contains(path) { continue }
             if exempt(path, palettes: paletteFiles) { continue }
             guard let text = read(path) else { continue }
             let colourRules = !paletteFiles.contains(path)
             if isSwift {
-                swiftScanned += 1
-                diagnostics += SwiftDrift.analyze(
-                    source: text, fileName: files.absolutePath(path), tokens: tokens, colourRules: colourRules)
-                if colourRules, text.contains("AppPaletteSource"), SwiftDrift.paletteMarker(source: text).present {
-                    diagnostics.append(undeclaredNote(path))
-                }
+                scanSwift(path, text: text, colourRules: colourRules)
             } else {
                 cssScanned += 1
                 diagnostics += CSSDrift.analyze(
                     text: text, fileName: files.absolutePath(path), isHTML: files.isHTML(path),
                     tokens: tokens, colourRules: colourRules)
             }
+        }
+    }
+
+    /// One Swift file, plus the note for a palette marker the config has not declared.
+    private mutating func scanSwift(_ path: String, text: String, colourRules: Bool) {
+        swiftScanned += 1
+        diagnostics += SwiftDrift.analyze(
+            source: text, fileName: files.absolutePath(path), tokens: tokens, colourRules: colourRules)
+        if colourRules, text.contains("AppPaletteSource"), SwiftDrift.paletteMarker(source: text).present {
+            diagnostics.append(undeclaredNote(path))
         }
     }
 
@@ -181,6 +185,12 @@ struct DriftRun {
             message: "'\(path)' carries the AppPaletteSource marker but is not listed in designTokens.exemptPaletteFiles, so its colour literals are still findings.",
             filePath: files.absolutePath(path), ruleId: "design-token.palette-undeclared",
             suggestedFix: "List it under designTokens.exemptPaletteFiles to declare it, or move the colours into a declared palette.")
+    }
+
+    /// A stylesheet or HTML file inside the configured CSS paths.
+    private func isStyleInScope(_ path: String) -> Bool {
+        let isStyle = files.isCSS(path) || files.isHTML(path)
+        return isStyle && inCSSScope(path)
     }
 
     private func inCSSScope(_ path: String) -> Bool {

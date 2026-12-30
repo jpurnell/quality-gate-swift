@@ -134,27 +134,40 @@ struct XcodeAppTargetReader {
             let phases = (object["buildPhases"] as? [String] ?? []).filter {
                 objects[$0]?["isa"] as? String == "PBXSourcesBuildPhase"
             }
-            var paths: [String] = []
-            for phase in phases {
-                for buildFile in objects[phase]?["files"] as? [String] ?? [] {
-                    if let ref = objects[buildFile]?["fileRef"] as? String, let path = project.absolutePath(of: ref) {
-                        paths.append(path)
-                    }
-                }
-            }
-            for group in object["fileSystemSynchronizedGroups"] as? [String] ?? [] {
-                guard let path = project.absolutePath(of: group) else { continue }
-                let excluded = exceptions(in: group, targetId: targetId, phases: phases)
-                for entry in FileTreeWalker(root: path) where entry.path.hasSuffix(".swift") {
-                    let relative = String(entry.path.dropFirst(path.count + 1))
-                    if !excluded.contains(relative) { paths.append(entry.path) }
-                }
-            }
+            let paths = sourcePaths(in: phases)
+                + synchronizedPaths(of: object, targetId: targetId, phases: phases)
             out.append(AppTarget(
                 name: object["name"] as? String ?? targetId, platforms: platforms(of: object), paths: paths
             ))
         }
         return out.sorted { $0.name < $1.name }
+    }
+
+    /// Files the target's Sources build phases list.
+    private func sourcePaths(in phases: [String]) -> [String] {
+        var paths: [String] = []
+        for phase in phases {
+            for buildFile in objects[phase]?["files"] as? [String] ?? [] {
+                if let ref = objects[buildFile]?["fileRef"] as? String, let path = project.absolutePath(of: ref) {
+                    paths.append(path)
+                }
+            }
+        }
+        return paths
+    }
+
+    /// Swift files in the target's synchronized folders, less their exceptions.
+    private func synchronizedPaths(of object: [String: Any], targetId: String, phases: [String]) -> [String] {
+        var paths: [String] = []
+        for group in object["fileSystemSynchronizedGroups"] as? [String] ?? [] {
+            guard let path = project.absolutePath(of: group) else { continue }
+            let excluded = exceptions(in: group, targetId: targetId, phases: phases)
+            for entry in FileTreeWalker(root: path) where entry.path.hasSuffix(".swift") {
+                let relative = String(entry.path.dropFirst(path.count + 1))
+                if !excluded.contains(relative) { paths.append(entry.path) }
+            }
+        }
+        return paths
     }
 
     private func exceptions(in groupId: String, targetId: String, phases: [String]) -> Set<String> {
@@ -174,6 +187,15 @@ struct XcodeAppTargetReader {
         return excluded
     }
 
+    /// The platform each SDK name builds for.
+    private static let platformBySDK: [String: String] = [
+        "iphoneos": "iOS", "iphonesimulator": "iOS",
+        "macosx": "macOS",
+        "watchos": "watchOS", "watchsimulator": "watchOS",
+        "appletvos": "tvOS", "appletvsimulator": "tvOS",
+        "xros": "visionOS", "xrsimulator": "visionOS",
+    ]
+
     /// Union across configurations of the platforms the target builds for; empty when unknown.
     private func platforms(of target: [String: Any]) -> [String] {
         let project = settings(of: objects.values.first { $0["isa"] as? String == "PBXProject" }?["buildConfigurationList"] as? String)
@@ -184,16 +206,7 @@ struct XcodeAppTargetReader {
             let sdk = merged["SDKROOT"] ?? "auto"
             let tokens = sdk == "auto" ? (merged["SUPPORTED_PLATFORMS"] ?? "").split(separator: " ").map(String.init) : [sdk]
             for token in tokens {
-                let platform: String?
-                switch token {
-                case "iphoneos", "iphonesimulator": platform = "iOS"
-                case "macosx": platform = "macOS"
-                case "watchos", "watchsimulator": platform = "watchOS"
-                case "appletvos", "appletvsimulator": platform = "tvOS"
-                case "xros", "xrsimulator": platform = "visionOS"
-                default: platform = nil
-                }
-                if let platform, !found.contains(platform) { found.append(platform) }
+                if let platform = Self.platformBySDK[token], !found.contains(platform) { found.append(platform) }
             }
         }
         return found.sorted()

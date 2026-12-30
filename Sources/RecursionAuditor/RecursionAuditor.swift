@@ -157,51 +157,12 @@ public struct RecursionAuditor: QualityChecker, Sendable {
 
         // Pass 2: USR-based cycle detection via IndexStoreDB (when available).
         if configuration.recursion.useIndexStore {
-            do {
-                let pass2 = try await runIndexStorePass(
-                    configuration: configuration,
-                    baseCaseSites: RecursionIndexPass.baseCaseSites(from: allDeclarations),
-                    selfBaseCaseSites: RecursionIndexPass.selfBaseCaseSites(from: allDeclarations),
-                    analysedSites: RecursionIndexPass.analysedSites(from: allDeclarations),
-                    candidateSites: RecursionIndexPass.candidateBaseCaseSites(from: allDeclarations)
-                )
-
-                // Where the index could see the file, its USR answer supersedes the
-                // syntactic guess: an overload the AST pass had to record as unresolved
-                // resolves to a different USR here, so it produces no self-edge and no
-                // finding. Restricted to covered files, because an index that saw nothing
-                // must not be allowed to erase findings it never examined.
-                //
-                // The superseded set lives in `RecursionIndexPass` and is derived from its
-                // self-edge classifier, so Pass 1's verdicts are provisional *by
-                // construction* wherever Pass 2 can answer. The hand-maintained list this
-                // replaces grew twice in one session, each time after a false positive
-                // shipped in the wild — GRDB's enum-case/static-func `collated` collision,
-                // then its cross-module `encode(to:)` — and the five accessor and
-                // initializer rules it never gained were the next ones waiting
-                // (`ProvisionalByConstruction.md` §2 keeps the full history).
-                //
-                // Removal runs before Pass 2's own findings are appended, so a defect the
-                // index genuinely sees is still reported — by the pass that can prove it,
-                // in the same rule vocabulary at the same severity.
-                allDiagnostics.removeAll { diagnostic in
-                    guard let ruleId = diagnostic.ruleId,
-                          RecursionIndexPass.supersededByUSR.contains(ruleId),
-                          let path = diagnostic.filePath else { return false }
-                    return pass2.coveredFiles.contains(
-                        URL(fileURLWithPath: path).resolvingSymlinksInPath().path
-                    )
-                }
-                allDiagnostics.append(contentsOf: pass2.diagnostics)
-
-                for diag in nameBasedCycleDiagnostics {
-                    allDiagnostics.append(RecursionIndexPass.demoteToNote(diag))
-                }
-            } catch {
-                Self.logger.warning("IndexStore pass failed, falling back to name-based cycle detection: \(error.localizedDescription, privacy: .public)")
-                allDiagnostics.append(contentsOf: nameBasedCycleDiagnostics)
-                allDiagnostics.append(contentsOf: RecursionIndexPass.runWithoutIndex())
-            }
+            await mergeIndexStorePass(
+                into: &allDiagnostics,
+                nameBasedCycleDiagnostics: nameBasedCycleDiagnostics,
+                declarations: allDeclarations,
+                configuration: configuration
+            )
         } else {
             allDiagnostics.append(contentsOf: nameBasedCycleDiagnostics)
         }
@@ -218,7 +179,64 @@ public struct RecursionAuditor: QualityChecker, Sendable {
         )
     }
 
+    /// Runs Pass 2 and folds its answer into `allDiagnostics`: the index supersedes Pass 1's
+    /// provisional verdicts in the files it covered, and the name-based cycle findings are
+    /// demoted to notes. When the pass fails, the name-based findings stand.
+    private func mergeIndexStorePass(
+        into allDiagnostics: inout [Diagnostic],
+        nameBasedCycleDiagnostics: [Diagnostic],
+        declarations allDeclarations: [DeclarationInfo],
+        configuration: Configuration
+    ) async {
+        do {
+            let pass2 = try await runIndexStorePass(
+                configuration: configuration,
+                baseCaseSites: RecursionIndexPass.baseCaseSites(from: allDeclarations),
+                selfBaseCaseSites: RecursionIndexPass.selfBaseCaseSites(from: allDeclarations),
+                analysedSites: RecursionIndexPass.analysedSites(from: allDeclarations),
+                candidateSites: RecursionIndexPass.candidateBaseCaseSites(from: allDeclarations)
+            )
+
+            // Where the index could see the file, its USR answer supersedes the
+            // syntactic guess: an overload the AST pass had to record as unresolved
+            // resolves to a different USR here, so it produces no self-edge and no
+            // finding. Restricted to covered files, because an index that saw nothing
+            // must not be allowed to erase findings it never examined.
+            //
+            // The superseded set lives in `RecursionIndexPass` and is derived from its
+            // self-edge classifier, so Pass 1's verdicts are provisional *by
+            // construction* wherever Pass 2 can answer. The hand-maintained list this
+            // replaces grew twice in one session, each time after a false positive
+            // shipped in the wild — GRDB's enum-case/static-func `collated` collision,
+            // then its cross-module `encode(to:)` — and the five accessor and
+            // initializer rules it never gained were the next ones waiting
+            // (`ProvisionalByConstruction.md` §2 keeps the full history).
+            //
+            // Removal runs before Pass 2's own findings are appended, so a defect the
+            // index genuinely sees is still reported — by the pass that can prove it,
+            // in the same rule vocabulary at the same severity.
+            allDiagnostics.removeAll { diagnostic in
+                guard let ruleId = diagnostic.ruleId,
+                      RecursionIndexPass.supersededByUSR.contains(ruleId),
+                      let path = diagnostic.filePath else { return false }
+                return pass2.coveredFiles.contains(
+                    URL(fileURLWithPath: path).resolvingSymlinksInPath().path
+                )
+            }
+            allDiagnostics.append(contentsOf: pass2.diagnostics)
+
+            for diag in nameBasedCycleDiagnostics {
+                allDiagnostics.append(RecursionIndexPass.demoteToNote(diag))
+            }
+        } catch {
+            Self.logger.warning("IndexStore pass failed, falling back to name-based cycle detection: \(error.localizedDescription, privacy: .public)")
+            allDiagnostics.append(contentsOf: nameBasedCycleDiagnostics)
+            allDiagnostics.append(contentsOf: RecursionIndexPass.runWithoutIndex())
+        }
+    }
+
     // MARK: - Private
+
 
     private func collectProtocolGraph(
         in sources: [(fileName: String, source: String)]
@@ -315,11 +333,8 @@ public struct RecursionAuditor: QualityChecker, Sendable {
         var adjacency: [[Int]] = Array(repeating: [], count: callable.count)
         for (sourceIndex, decl) in callable.enumerated() {
             for call in decl.outgoingCalls {
-                for candidate in call.candidateSignatures {
-                    if let targetIndex = signatureToIndex[candidate] {
-                        adjacency[sourceIndex].append(targetIndex)
-                    }
-                }
+                adjacency[sourceIndex].append(
+                    contentsOf: call.candidateSignatures.compactMap { signatureToIndex[$0] })
             }
         }
 
@@ -355,68 +370,7 @@ public struct RecursionAuditor: QualityChecker, Sendable {
     }
 
     private func tarjanSCCs(adjacency: [[Int]]) -> [[Int]] {
-        let count = adjacency.count
-        var index = 0
-        var sccStack: [Int] = []
-        var indices: [Int?] = Array(repeating: nil, count: count)
-        var lowlinks: [Int] = Array(repeating: 0, count: count)
-        var onStack: [Bool] = Array(repeating: false, count: count)
-        var result: [[Int]] = []
-
-        struct Frame {
-            let node: Int
-            var neighborIndex: Int
-            let parent: Int?
-        }
-
-        for startNode in 0..<count where indices[startNode] == nil {
-            var workStack = [Frame(node: startNode, neighborIndex: 0, parent: nil)]
-            indices[startNode] = index
-            lowlinks[startNode] = index
-            index += 1
-            sccStack.append(startNode)
-            onStack[startNode] = true
-
-            while let frame = workStack.last {
-                let v = frame.node
-                let neighbors = adjacency[v]
-
-                if frame.neighborIndex < neighbors.count {
-                    let w = neighbors[frame.neighborIndex]
-                    workStack[workStack.count - 1].neighborIndex += 1
-
-                    if indices[w] == nil {
-                        indices[w] = index
-                        lowlinks[w] = index
-                        index += 1
-                        sccStack.append(w)
-                        onStack[w] = true
-                        workStack.append(Frame(node: w, neighborIndex: 0, parent: v))
-                    } else if onStack[w] {
-                        if let wIdx = indices[w] {
-                            lowlinks[v] = min(lowlinks[v], wIdx)
-                        }
-                    }
-                } else {
-                    if let vIdx = indices[v], lowlinks[v] == vIdx {
-                        var component: [Int] = []
-                        while true { // SAFETY: loop terminates when sccStack is empty or w == v
-                            guard let w = sccStack.popLast() else { break }
-                            onStack[w] = false
-                            component.append(w)
-                            if w == v { break }
-                        }
-                        result.append(component)
-                    }
-
-                    workStack.removeLast()
-                    if let parent = frame.parent {
-                        lowlinks[parent] = min(lowlinks[parent], lowlinks[v])
-                    }
-                }
-            }
-        }
-        return result
+        IterativeTarjan.components(of: adjacency)
     }
 }
 

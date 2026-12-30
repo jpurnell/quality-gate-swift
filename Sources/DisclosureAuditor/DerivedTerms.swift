@@ -58,21 +58,24 @@ public struct DerivedTerms: Sendable {
         for name in sources {
             guard let source = DerivedSource(rawValue: name) else { continue }
             guard let values = machine.values(for: source, repository: repository) else {
-                absent[source] = source == .siblings
-                    ? "no derived-names file on this machine: run `quality-gate disclosure --refresh-names` to write it"
-                    : "could not be consulted on this machine"
+                absent[source] = absenceReason(source)
                 continue
             }
             present.append(source)
-            for raw in values {
-                for candidate in expand(raw, source: source) {
-                    if let entry = entry(for: candidate, source: source) { entries.append(entry) }
-                }
-            }
+            entries.append(contentsOf: values.flatMap { raw in
+                expand(raw, source: source).compactMap { entry(for: $0, source: source) }
+            })
         }
         var seen = Set<String>()
         entries = entries.filter { seen.insert($0.needle).inserted }
         return DerivedTerms(entries: entries, present: present, absent: absent)
+    }
+
+    /// Why a configured source contributed nothing on this machine.
+    private static func absenceReason(_ source: DerivedSource) -> String {
+        source == .siblings
+            ? "no derived-names file on this machine: run `quality-gate disclosure --refresh-names` to write it"
+            : "could not be consulted on this machine"
     }
 
     /// A host name ending in `.local` is also known by its first label.
@@ -170,6 +173,14 @@ public struct DerivedTerms: Sendable {
         return trimmed.contains("created by") || trimmed.contains("copyright")
     }
 
+    /// Whether a text entry discloses something on a line.
+    private static func textMatches(_ entry: Entry, lowercasedLine line: String) -> Bool {
+        guard line.contains(entry.needle) else { return false }
+        // The owner's own name on a line that only credits its author is authorship the repository carries when
+        // public, not a disclosure. An address in the same entry list still matches on its own.
+        return !(entry.source == .gitIdentities && !entry.needle.contains("@") && isAttribution(line))
+    }
+
     /// The sources that matched on a line, one per source.
     func sourcesMatching(lowercasedLine line: String, ipv4InLine: @autoclosure () -> [[Int]]) -> [DerivedSource] {
         guard !entries.isEmpty else { return [] }
@@ -178,11 +189,7 @@ public struct DerivedTerms: Sendable {
         for entry in entries where !hit.contains(entry.source) {
             switch entry.kind {
             case .text:
-                guard line.contains(entry.needle) else { break }
-                // The owner's own name on a line that only credits its author is authorship the repository carries when
-                // public, not a disclosure. An address in the same entry list still matches on its own.
-                if entry.source == .gitIdentities, !entry.needle.contains("@"), Self.isAttribution(line) { break }
-                hit.append(entry.source)
+                if Self.textMatches(entry, lowercasedLine: line) { hit.append(entry.source) }
             case .ipv4(let octets):
                 if tokens == nil { tokens = ipv4InLine() }
                 if tokens?.contains(octets) == true { hit.append(entry.source) }

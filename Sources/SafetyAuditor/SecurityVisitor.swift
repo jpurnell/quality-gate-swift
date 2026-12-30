@@ -558,24 +558,7 @@ final class SecurityVisitor: SyntaxVisitor {
         if let ref = node.calledExpression.as(DeclReferenceExprSyntax.self) {
             callee = ref.baseName.text
         } else if let member = node.calledExpression.as(MemberAccessExprSyntax.self) {
-            // Check for Insecure.MD5.hash(...), Insecure.SHA1.hash(...)
-            // AST: MemberAccess(base: MemberAccess(base: "Insecure", "MD5"), "hash")
-            if let innerMember = member.base?.as(MemberAccessExprSyntax.self),
-               let base = innerMember.base?.as(DeclReferenceExprSyntax.self),
-               base.baseName.text == "Insecure" {
-                let algorithm = innerMember.declName.baseName.text
-                if algorithm == "MD5" || algorithm == "SHA1" {
-                    emitWeakCryptoDiagnostic(node, algorithm: "Insecure.\(algorithm)")
-                }
-            }
-            // Also check direct Insecure.MD5(...) or Insecure.SHA1(...)
-            if let base = member.base?.as(DeclReferenceExprSyntax.self),
-               base.baseName.text == "Insecure" {
-                let method = member.declName.baseName.text
-                if method == "MD5" || method == "SHA1" {
-                    emitWeakCryptoDiagnostic(node, algorithm: "Insecure.\(method)")
-                }
-            }
+            checkInsecureMember(node, member: member)
             return
         } else {
             return
@@ -586,6 +569,28 @@ final class SecurityVisitor: SyntaxVisitor {
         guard weakFunctions.contains(callee) else { return }
 
         emitWeakCryptoDiagnostic(node, algorithm: callee)
+    }
+
+    /// `Insecure.MD5.hash(…)`, `Insecure.SHA1(…)` and their kin.
+    private func checkInsecureMember(_ node: FunctionCallExprSyntax, member: MemberAccessExprSyntax) {
+        // Check for Insecure.MD5.hash(...), Insecure.SHA1.hash(...)
+        // AST: MemberAccess(base: MemberAccess(base: "Insecure", "MD5"), "hash")
+        if let innerMember = member.base?.as(MemberAccessExprSyntax.self),
+           let base = innerMember.base?.as(DeclReferenceExprSyntax.self),
+           base.baseName.text == "Insecure" {
+            let algorithm = innerMember.declName.baseName.text
+            if algorithm == "MD5" || algorithm == "SHA1" {
+                emitWeakCryptoDiagnostic(node, algorithm: "Insecure.\(algorithm)")
+            }
+        }
+        // Also check direct Insecure.MD5(...) or Insecure.SHA1(...)
+        if let base = member.base?.as(DeclReferenceExprSyntax.self),
+           base.baseName.text == "Insecure" {
+            let method = member.declName.baseName.text
+            if method == "MD5" || method == "SHA1" {
+                emitWeakCryptoDiagnostic(node, algorithm: "Insecure.\(method)")
+            }
+        }
     }
 
     /// Whether a weak hash is a defect depends on what it is for. Deriving a key for a file
@@ -829,29 +834,37 @@ final class SecurityVisitor: SyntaxVisitor {
             return isChosenSegment(segment, at: node)
         }
         if let sequence = expression.as(SequenceExprSyntax.self) {
-            let elements = Array(sequence.elements)
-            let operators = elements.enumerated().filter { $0.offset % 2 == 1 }.map(\.element)
-            guard !operators.isEmpty,
-                  operators.allSatisfy({ $0.as(BinaryOperatorExprSyntax.self)?.operator.text == "+" }) else {
-                return false
-            }
-            var afterSeparator = false
-            for (index, operand) in elements.enumerated() where index % 2 == 0 {
-                if let literal = operand.as(StringLiteralExprSyntax.self) {
-                    if interpolatesAfterSeparator(literal, startingAfterSeparator: afterSeparator, at: node) {
-                        return true
-                    }
-                    if literal.segments.contains(where: { $0.as(StringSegmentSyntax.self)?.content.text.contains("/") == true }) {
-                        afterSeparator = true
-                    }
-                } else if afterSeparator, isChosenSegment(operand, at: node) {
-                    return true
-                }
-            }
-            return false
+            return isConcatenationWithChosenSegment(sequence, at: node)
         }
         if let literal = expression.as(StringLiteralExprSyntax.self) {
             return interpolatesAfterSeparator(literal, startingAfterSeparator: false, at: node)
+        }
+        return false
+    }
+
+    /// ``isJoinWithChosenSegment(_:at:)`` for a `+` chain: a chosen operand, or interpolation,
+    /// after a literal `/`.
+    private static func isConcatenationWithChosenSegment(
+        _ sequence: SequenceExprSyntax, at node: some SyntaxProtocol
+    ) -> Bool {
+        let elements = Array(sequence.elements)
+        let operators = elements.enumerated().filter { $0.offset % 2 == 1 }.map(\.element)
+        guard !operators.isEmpty,
+              operators.allSatisfy({ $0.as(BinaryOperatorExprSyntax.self)?.operator.text == "+" }) else {
+            return false
+        }
+        var afterSeparator = false
+        for (index, operand) in elements.enumerated() where index % 2 == 0 {
+            if let literal = operand.as(StringLiteralExprSyntax.self) {
+                if interpolatesAfterSeparator(literal, startingAfterSeparator: afterSeparator, at: node) {
+                    return true
+                }
+                if literal.segments.contains(where: { $0.as(StringSegmentSyntax.self)?.content.text.contains("/") == true }) {
+                    afterSeparator = true
+                }
+            } else if afterSeparator, isChosenSegment(operand, at: node) {
+                return true
+            }
         }
         return false
     }
@@ -885,33 +898,41 @@ final class SecurityVisitor: SyntaxVisitor {
         // The same identifier inside a file name — `"oauth-\(UUID().uuidString).sqlite"`. The
         // static text is this code's own and every hole is generated, so nobody else chose any
         // of it. One hole that is not generated and the literal is a chosen segment again.
-        if let literal = expression.as(StringLiteralExprSyntax.self) {
-            let holes = literal.segments.compactMap { $0.as(ExpressionSegmentSyntax.self) }
-            let generated = holes.allSatisfy { hole in
-                guard hole.expressions.count == 1, let value = hole.expressions.first?.expression else {
-                    return false
-                }
-                return isGeneratedIdentifier(value)
-            }
-            if generated { return false }
-        }
+        if let literal = expression.as(StringLiteralExprSyntax.self), holesAllGenerated(literal) { return false }
         guard let name = expression.as(DeclReferenceExprSyntax.self)?.baseName.text else { return true }
         var current = node.parent
         while let candidate = current {
             if let loop = candidate.as(ForStmtSyntax.self), binds(loop.pattern, name) {
-                var sequence = loop.sequence
-                if let reference = sequence.as(DeclReferenceExprSyntax.self)?.baseName.text,
-                   let value = letInitialiser(named: reference, before: loop) {
-                    sequence = value
-                }
-                if sequence.trimmedDescription.contains("contentsOfDirectory(") { return false }
-                if let array = sequence.as(ArrayExprSyntax.self),
-                   array.elements.allSatisfy({ isLiteralElement($0.expression) }) {
-                    return false
-                }
-                return true
+                return iteratesChosenValues(loop)
             }
             current = candidate.parent
+        }
+        return true
+    }
+
+    /// Whether every interpolation in `literal` is a generated identifier.
+    private static func holesAllGenerated(_ literal: StringLiteralExprSyntax) -> Bool {
+        let holes = literal.segments.compactMap { $0.as(ExpressionSegmentSyntax.self) }
+        return holes.allSatisfy { hole in
+            guard hole.expressions.count == 1, let value = hole.expressions.first?.expression else {
+                return false
+            }
+            return isGeneratedIdentifier(value)
+        }
+    }
+
+    /// Whether a loop's variable may be a value somebody else chose: not when it iterates a
+    /// directory listing or an array of literals — directly or through a `let`.
+    private static func iteratesChosenValues(_ loop: ForStmtSyntax) -> Bool {
+        var sequence = loop.sequence
+        if let reference = sequence.as(DeclReferenceExprSyntax.self)?.baseName.text,
+           let value = letInitialiser(named: reference, before: loop) {
+            sequence = value
+        }
+        if sequence.trimmedDescription.contains("contentsOfDirectory(") { return false }
+        if let array = sequence.as(ArrayExprSyntax.self),
+           array.elements.allSatisfy({ isLiteralElement($0.expression) }) {
+            return false
         }
         return true
     }
@@ -935,32 +956,44 @@ final class SecurityVisitor: SyntaxVisitor {
         var current = expression
         // Bounded: nobody writes a longer accessor chain off a UUID than this.
         for _ in 0..<8 {
-            if let member = current.as(MemberAccessExprSyntax.self) {
-                let name = member.declName.baseName.text
-                if name == "globallyUniqueString" || name == "processIdentifier" { return true }
-                guard let base = member.base else { return false }
-                current = base
-                continue
+            switch generatedStep(from: current) {
+            case .answer(let generated): return generated
+            case .next(let next): current = next
             }
-            guard let call = current.as(FunctionCallExprSyntax.self),
-                  call.trailingClosure == nil else { return false }
-            if let callee = call.calledExpression.as(DeclReferenceExprSyntax.self) {
-                if callee.baseName.text == "UUID" { return call.arguments.isEmpty }
-                guard callee.baseName.text == "String", call.arguments.count == 1,
-                      let wrapped = call.arguments.first, wrapped.label == nil else { return false }
-                current = wrapped.expression
-                continue
-            }
-            guard let method = call.calledExpression.as(MemberAccessExprSyntax.self),
-                  call.arguments.allSatisfy({ isLiteralSegment($0.expression) }) else { return false }
-            // `Foundation.UUID()` is the constructor spelled through its module.
-            if method.declName.baseName.text == "UUID", method.base?.is(DeclReferenceExprSyntax.self) == true {
-                return call.arguments.isEmpty
-            }
-            guard let base = method.base else { return false }
-            current = base
         }
         return false
+    }
+
+    /// One step down the chain ``isGeneratedIdentifier(_:)`` reads: an answer, or the receiver
+    /// to look at next.
+    private enum GeneratedStep {
+        case answer(Bool)
+        case next(ExprSyntax)
+    }
+
+    private static func generatedStep(from current: ExprSyntax) -> GeneratedStep {
+        if let member = current.as(MemberAccessExprSyntax.self) {
+            let name = member.declName.baseName.text
+            if name == "globallyUniqueString" || name == "processIdentifier" { return .answer(true) }
+            guard let base = member.base else { return .answer(false) }
+            return .next(base)
+        }
+        guard let call = current.as(FunctionCallExprSyntax.self),
+              call.trailingClosure == nil else { return .answer(false) }
+        if let callee = call.calledExpression.as(DeclReferenceExprSyntax.self) {
+            if callee.baseName.text == "UUID" { return .answer(call.arguments.isEmpty) }
+            guard callee.baseName.text == "String", call.arguments.count == 1,
+                  let wrapped = call.arguments.first, wrapped.label == nil else { return .answer(false) }
+            return .next(wrapped.expression)
+        }
+        guard let method = call.calledExpression.as(MemberAccessExprSyntax.self),
+              call.arguments.allSatisfy({ isLiteralSegment($0.expression) }) else { return .answer(false) }
+        // `Foundation.UUID()` is the constructor spelled through its module.
+        if method.declName.baseName.text == "UUID", method.base?.is(DeclReferenceExprSyntax.self) == true {
+            return .answer(call.arguments.isEmpty)
+        }
+        guard let base = method.base else { return .answer(false) }
+        return .next(base)
     }
 
     /// Whether a `for` pattern binds `name` — directly or inside a tuple.

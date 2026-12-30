@@ -387,58 +387,14 @@ public struct BuildChecker: QualityChecker, Sendable {
 
         let status: CheckResult.Status
         if succeeded {
-            if let recorded {
-                if let unverified = recorded.unverifiedDiagnostic {
-                    coverage.append(unverified)
-                }
-                coverage.append(recorded.coverageDiagnostic)
-            }
+            coverage += recordedCoverage(recorded)
             // A compiler warning is a finding, and the verdict says so. As `.passed` it was
             // counted in the summary and nowhere else: the tick stayed green. A pass that
             // cannot be vouched for is not a pass either.
             let warned = (diagnostics + coverage).contains { $0.severity == .warning }
             status = warned ? .warning : .passed
         } else {
-            let hasCompilationErrors = diagnostics.contains { $0.severity == .error }
-            // A build that was terminated at its budget did not succeed, whatever its output
-            // mentions, and it is reported as that and nothing else. `test` learned the first
-            // half the hard way — a cut-off run reported as passed with a signing warning —
-            // and this checker learned the second: "exit 124, no parseable diagnostic" is
-            // true, and is not what happened.
-            if run.expired {
-                status = .failed
-                diagnostics.append(run.expiryDiagnostic())
-            } else if !hasCompilationErrors && isCodeSigningError(output) {
-                status = .passed
-                diagnostics.append(Diagnostic(
-                    severity: .warning,
-                    message: "Ad-hoc code signing failed (compilation succeeded)",
-                    ruleId: "swift-compiler"
-                ))
-            } else {
-                status = .failed
-                // A failure must always say something.
-                //
-                // `parseBuildOutput` matches `File.swift:line:col: severity: message`, which is
-                // the shape of a *compiler* diagnostic. A build can fail in other shapes —
-                // linker errors (`error: Ld … failed with a nonzero exit code`), code-signing,
-                // a manifest that will not evaluate, a dependency that will not check out —
-                // and those parse to nothing. The result was then `.failed` with an empty
-                // diagnostics array, so the gate printed `✗ [build] FAILED (72.32s)` and not
-                // one word about why.
-                //
-                // Observed 2026-08-17: a test target missing a dependency took the gate red, and
-                // the cause was only found by running `swift build --build-tests` by hand. The
-                // checker that exists to surface compiler output had surfaced none of it.
-                //
-                // The tail alone was not enough either. SwiftPM reports a failed checkout once
-                // and then prints a screen of progress, so the last twenty lines of a fresh
-                // worktree's first build inside a hook were twenty lines of "Fetching" — the
-                // `error:` line is now quoted wherever it fell.
-                if diagnostics.isEmpty {
-                    diagnostics.append(run.unparsedFailureDiagnostic(ruleId: "build-unparsed-failure"))
-                }
-            }
+            status = failedBuildStatus(run, diagnostics: &diagnostics)
         }
 
         return CheckResult(
@@ -447,6 +403,64 @@ public struct BuildChecker: QualityChecker, Sendable {
             diagnostics: diagnostics + coverage,
             duration: duration
         )
+    }
+
+    /// What the recorded diagnostics say about their own completeness, after a successful build.
+    private static func recordedCoverage(_ recorded: RecordedDiagnostics?) -> [Diagnostic] {
+        guard let recorded else { return [] }
+        var coverage: [Diagnostic] = []
+        if let unverified = recorded.unverifiedDiagnostic {
+            coverage.append(unverified)
+        }
+        coverage.append(recorded.coverageDiagnostic)
+        return coverage
+    }
+
+    /// The verdict on a build that exited non-zero, appending what explains it.
+    private static func failedBuildStatus(
+        _ run: ToolRun, diagnostics: inout [Diagnostic]
+    ) -> CheckResult.Status {
+        let output = run.output
+        let hasCompilationErrors = diagnostics.contains { $0.severity == .error }
+        // A build that was terminated at its budget did not succeed, whatever its output
+        // mentions, and it is reported as that and nothing else. `test` learned the first
+        // half the hard way — a cut-off run reported as passed with a signing warning —
+        // and this checker learned the second: "exit 124, no parseable diagnostic" is
+        // true, and is not what happened.
+        if run.expired {
+            diagnostics.append(run.expiryDiagnostic())
+            return .failed
+        } else if !hasCompilationErrors && isCodeSigningError(output) {
+            diagnostics.append(Diagnostic(
+                severity: .warning,
+                message: "Ad-hoc code signing failed (compilation succeeded)",
+                ruleId: "swift-compiler"
+            ))
+            return .passed
+        } else {
+            // A failure must always say something.
+            //
+            // `parseBuildOutput` matches `File.swift:line:col: severity: message`, which is
+            // the shape of a *compiler* diagnostic. A build can fail in other shapes —
+            // linker errors (`error: Ld … failed with a nonzero exit code`), code-signing,
+            // a manifest that will not evaluate, a dependency that will not check out —
+            // and those parse to nothing. The result was then `.failed` with an empty
+            // diagnostics array, so the gate printed `✗ [build] FAILED (72.32s)` and not
+            // one word about why.
+            //
+            // Observed 2026-08-17: a test target missing a dependency took the gate red, and
+            // the cause was only found by running `swift build --build-tests` by hand. The
+            // checker that exists to surface compiler output had surfaced none of it.
+            //
+            // The tail alone was not enough either. SwiftPM reports a failed checkout once
+            // and then prints a screen of progress, so the last twenty lines of a fresh
+            // worktree's first build inside a hook were twenty lines of "Fetching" — the
+            // `error:` line is now quoted wherever it fell.
+            if diagnostics.isEmpty {
+                diagnostics.append(run.unparsedFailureDiagnostic(ruleId: "build-unparsed-failure"))
+            }
+            return .failed
+        }
     }
 
     private static func isCodeSigningError(_ output: String) -> Bool {

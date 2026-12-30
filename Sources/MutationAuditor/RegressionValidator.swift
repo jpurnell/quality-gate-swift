@@ -181,28 +181,11 @@ public struct RegressionValidator: Sendable {
     func attempt(files: [String], versions: [String: String], clone: ScratchClone, staging: ScratchClone,
                  targets: PackageTargets) -> Attempt {
         restore(Array(versions.keys), clone: clone, staging: staging)
-        var suites: [String] = []
-        var testTargets: Set<String> = []
-        for file in files {
-            guard let content = versions[file] else { continue }
-            guard let destination = ContainedPath.join(clone.path, file) else { continue }
-            try? FileManager.default.createDirectory(atPath: (destination as NSString).deletingLastPathComponent, withIntermediateDirectories: true) // silent: the write below fails visibly as a build failure
-            try? clone.write(file, content) // silent: a file that could not be written fails to build, which is reported
-            suites += Self.suites(in: content)
-            if let owner = targets.testOwner(of: file) { testTargets.insert(owner.name) }
-        }
+        let (suites, testTargets) = stage(files: files, versions: versions, clone: clone, targets: targets)
         guard !testTargets.isEmpty else {
             return Attempt(verdict: .noSuite, suites: suites, detail: "no test target contains the changed tests")
         }
-        for target in testTargets.sorted() {
-            let build = shell.run(swift, ["build", "--target", target], in: clone.path, timeout: MutationEngine.coldStepLimit)
-            guard build.exitCode == 0, !build.timedOut else {
-                let reason = TestOutput.hasCompileError(build.log)
-                    ? "the tests do not compile against the parent's source (they likely use API the fix added); a test that drives the old entry point could show the old bug"
-                    : "the build failed: \(ContainedPath.lines(build.log).suffix(2).joined(separator: " | "))"
-                return Attempt(verdict: .unbuildable, suites: suites, detail: reason)
-            }
-        }
+        if let failed = buildFailure(testTargets: testTargets, clone: clone, suites: suites) { return failed }
         guard !suites.isEmpty else {
             return Attempt(verdict: .noSuite, suites: [], detail: "no suite or test function could be read from the changed tests")
         }
@@ -215,6 +198,36 @@ public struct RegressionValidator: Sendable {
             return Attempt(verdict: .reproduced, suites: suites, detail: nil)
         }
         return Attempt(verdict: test.exitCode == 0 ? .notReproduced : .reproduced, suites: suites, detail: nil)
+    }
+
+    /// Writes the fix's version of each of `files` into the clone; returns the suites they declare and their test targets.
+    private func stage(files: [String], versions: [String: String], clone: ScratchClone,
+                       targets: PackageTargets) -> (suites: [String], testTargets: Set<String>) {
+        var suites: [String] = []
+        var testTargets: Set<String> = []
+        for file in files {
+            guard let content = versions[file] else { continue }
+            guard let destination = ContainedPath.join(clone.path, file) else { continue }
+            try? FileManager.default.createDirectory(atPath: (destination as NSString).deletingLastPathComponent, withIntermediateDirectories: true) // silent: the write below fails visibly as a build failure
+            try? clone.write(file, content) // silent: a file that could not be written fails to build, which is reported
+            suites += Self.suites(in: content)
+            if let owner = targets.testOwner(of: file) { testTargets.insert(owner.name) }
+        }
+        return (suites, testTargets)
+    }
+
+    /// Builds each test target in order; the first that fails gives an `.unbuildable` attempt.
+    private func buildFailure(testTargets: Set<String>, clone: ScratchClone, suites: [String]) -> Attempt? {
+        for target in testTargets.sorted() {
+            let build = shell.run(swift, ["build", "--target", target], in: clone.path, timeout: MutationEngine.coldStepLimit)
+            guard build.exitCode == 0, !build.timedOut else {
+                let reason = TestOutput.hasCompileError(build.log)
+                    ? "the tests do not compile against the parent's source (they likely use API the fix added); a test that drives the old entry point could show the old bug"
+                    : "the build failed: \(ContainedPath.lines(build.log).suffix(2).joined(separator: " | "))"
+                return Attempt(verdict: .unbuildable, suites: suites, detail: reason)
+            }
+        }
+        return nil
     }
 
     /// Returns changed test files in the clone to the parent's version, or removes ones the fix added.

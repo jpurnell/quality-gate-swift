@@ -148,21 +148,37 @@ final class MigrationAnalysis: SyntaxVisitor {
         let name = reference.baseName.text
         var current = Syntax(reference).parent
         while let node = current {
-            if let items = node.as(CodeBlockItemListSyntax.self) {
-                for item in items where item.position < reference.position {
-                    guard let variable = item.item.as(VariableDeclSyntax.self) else { continue }
-                    for binding in variable.bindings {
-                        guard binding.pattern.as(IdentifierPatternSyntax.self)?.identifier.text == name,
-                              let type = binding.typeAnnotation?.type
-                        else { continue }
-                        return !(type.is(OptionalTypeSyntax.self) || type.is(ImplicitlyUnwrappedOptionalTypeSyntax.self))
-                    }
-                }
+            if let items = node.as(CodeBlockItemListSyntax.self),
+               let answer = annotatedNonOptional(name, in: items, before: reference.position) {
+                return answer
             }
             if node.is(FunctionDeclSyntax.self) || node.is(ClosureExprSyntax.self) { return false }
             current = node.parent
         }
         return false
+    }
+
+    /// Whether the first type-annotated declaration of `name` among the items before `position` is non-optional, or
+    /// `nil` when there is none.
+    private static func annotatedNonOptional(
+        _ name: String, in items: CodeBlockItemListSyntax, before position: AbsolutePosition
+    ) -> Bool? {
+        for item in items where item.position < position {
+            guard let variable = item.item.as(VariableDeclSyntax.self) else { continue }
+            if let answer = bindingNonOptional(name, in: variable) { return answer }
+        }
+        return nil
+    }
+
+    /// Whether `variable` binds `name` with a non-optional type annotation, or `nil` when it does not annotate it.
+    private static func bindingNonOptional(_ name: String, in variable: VariableDeclSyntax) -> Bool? {
+        for binding in variable.bindings {
+            guard binding.pattern.as(IdentifierPatternSyntax.self)?.identifier.text == name,
+                  let type = binding.typeAnnotation?.type
+            else { continue }
+            return !(type.is(OptionalTypeSyntax.self) || type.is(ImplicitlyUnwrappedOptionalTypeSyntax.self))
+        }
+        return nil
     }
 
     override func visit(_ node: DeclReferenceExprSyntax) -> SyntaxVisitorContinueKind {

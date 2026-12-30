@@ -351,16 +351,7 @@ public struct CompileUnitIndex: Sendable, Equatable {
         }
         guard let map = object as? [String: Any] else { return nil }
 
-        // Every record the map names, live source or not: a deleted file leaves its record on
-        // disk while its entry yields no unit, and a set built from units alone would offer that
-        // orphan as a module record.
-        var namedRecords: Set<String> = []
-        for entry in map.values {
-            guard let entry = entry as? [String: Any] else { continue }
-            for key in ["diagnostics", "emit-module-diagnostics"] {
-                if let path = entry[key] as? String { namedRecords.insert(path) }
-            }
-        }
+        let namedRecords = namedRecords(in: map)
 
         var perFile: [CompileUnit] = []
         var liveSources: [String] = []
@@ -382,6 +373,20 @@ public struct CompileUnitIndex: Sendable, Equatable {
             }
         }
         return (units, namedRecords)
+    }
+
+    /// Every record the map names, live source or not: a deleted file leaves its record on
+    /// disk while its entry yields no unit, and a set built from units alone would offer that
+    /// orphan as a module record.
+    private static func namedRecords(in map: [String: Any]) -> Set<String> {
+        var namedRecords: Set<String> = []
+        for entry in map.values {
+            guard let entry = entry as? [String: Any] else { continue }
+            for key in ["diagnostics", "emit-module-diagnostics"] {
+                if let path = entry[key] as? String { namedRecords.insert(path) }
+            }
+        }
+        return namedRecords
     }
 
     /// Whether `source` exists and is not inside a build directory.

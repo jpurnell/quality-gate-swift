@@ -375,23 +375,26 @@ public enum SensitiveName {
                 if !current.isEmpty { words.append(current.lowercased()); current = "" }
                 continue
             }
-            if let last = current.last {
-                let next: Character? = index + 1 < characters.count ? characters[index + 1] : nil
-                // Letters and digits are separate words: `token1` is `token` `1`, `sha256` is
-                // `sha` `256`. The substring test this replaced matched `token1`; without the
-                // split, whole-word matching would have stopped.
-                let digitBoundary = last.isNumber != character.isNumber
-                let camelBoundary = character.isUppercase && last.isLowercase
-                let acronymBoundary = character.isUppercase && last.isUppercase && (next?.isLowercase ?? false)
-                if digitBoundary || camelBoundary || acronymBoundary {
-                    words.append(current.lowercased())
-                    current = ""
-                }
+            let next: Character? = index + 1 < characters.count ? characters[index + 1] : nil
+            if let last = current.last, startsNewWord(character, after: last, before: next) {
+                words.append(current.lowercased())
+                current = ""
             }
             current.append(character)
         }
         if !current.isEmpty { words.append(current.lowercased()) }
         return words
+    }
+
+    /// Whether `character` begins a new word when it follows `last` and precedes `next`.
+    private static func startsNewWord(_ character: Character, after last: Character, before next: Character?) -> Bool {
+        // Letters and digits are separate words: `token1` is `token` `1`, `sha256` is
+        // `sha` `256`. The substring test this replaced matched `token1`; without the
+        // split, whole-word matching would have stopped.
+        let digitBoundary = last.isNumber != character.isNumber
+        let camelBoundary = character.isUppercase && last.isLowercase
+        let acronymBoundary = character.isUppercase && last.isUppercase && (next?.isLowercase ?? false)
+        return digitBoundary || camelBoundary || acronymBoundary
     }
 
     /// The name a member path denotes: its last component, or the one before when the last is a

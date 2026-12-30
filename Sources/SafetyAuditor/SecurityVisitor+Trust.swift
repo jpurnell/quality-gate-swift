@@ -99,15 +99,7 @@ extension SecurityVisitor {
     /// than a `CertificateVerification` type is not accepted, so `Optional.none` is not one.
     static func verificationModes(in expression: ExprSyntax) -> [String] {
         if let sequence = expression.as(SequenceExprSyntax.self) {
-            var modes: [String] = []
-            for element in sequence.elements {
-                if let ternary = element.as(UnresolvedTernaryExprSyntax.self) {
-                    modes += verificationModes(in: ternary.thenExpression)
-                } else if !element.is(UnresolvedTernaryExprSyntax.self) {
-                    modes += verificationModes(in: element)
-                }
-            }
-            return modes
+            return verificationModes(inSequence: sequence)
         }
         if let ternary = expression.as(UnresolvedTernaryExprSyntax.self) {
             return verificationModes(in: ternary.thenExpression)
@@ -124,6 +116,20 @@ extension SecurityVisitor {
             return []
         }
         return [name]
+    }
+
+    /// ``verificationModes(in:)`` for each operand of an unfolded operator sequence, and the
+    /// `then` arm of an unfolded ternary.
+    private static func verificationModes(inSequence sequence: SequenceExprSyntax) -> [String] {
+        var modes: [String] = []
+        for element in sequence.elements {
+            if let ternary = element.as(UnresolvedTernaryExprSyntax.self) {
+                modes += verificationModes(in: ternary.thenExpression)
+            } else if !element.is(UnresolvedTernaryExprSyntax.self) {
+                modes += verificationModes(in: element)
+            }
+        }
+        return modes
     }
 
     /// Whether an expression builds a *server* TLS configuration.

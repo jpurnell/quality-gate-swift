@@ -211,23 +211,7 @@ final class StochasticVisitor: SyntaxVisitor {
         // Check for .random() / .random(in:).
         // Ceded to TestQualityAuditor's `unseeded-random` inside Tests/.
         if memberName == "random", !isTestFile {
-            // Only flag if the member access is part of a function call
-            if let parent = node.parent, parent.is(FunctionCallExprSyntax.self) {
-                // Check if this call has a `using:` argument (seed-injected)
-                if let call = parent.as(FunctionCallExprSyntax.self),
-                   callHasUsingArgument(call) {
-                    return .visitChildren
-                }
-
-                if !functionHasRNGParameter && !isExemptFunction(), !ownedBySecurityRules(parent) {
-                    emitDiagnostic(
-                        ruleId: "stochastic-no-seed",
-                        message: "`.random()` called without seed injection; enclosing function should accept `inout some RandomNumberGenerator`",
-                        node: Syntax(node),
-                        suggestedFix: "Add `using rng: inout some RandomNumberGenerator` parameter to the enclosing function"
-                    )
-                }
-            }
+            checkRandomCall(node)
         }
 
         // Check for .shuffled() / .shuffle() without using: parameter.
@@ -237,25 +221,47 @@ final class StochasticVisitor: SyntaxVisitor {
         // matches the literal name "shuffled" and so misses `shuffle` entirely.
         let shuffleSpellingIsOurs = isTestFile ? (memberName == "shuffle") : (memberName == "shuffled" || memberName == "shuffle")
         if flagCollectionShuffle && shuffleSpellingIsOurs {
-            if let parent = node.parent, parent.is(FunctionCallExprSyntax.self) {
-                if let call = parent.as(FunctionCallExprSyntax.self),
-                   !callHasUsingArgument(call),
-                   !callHasInoutArgument(call) {
-                    if !functionHasRNGParameter && !isExemptFunction() {
-                        emitDiagnostic(
-                            ruleId: "stochastic-collection-shuffle",
-                            message: "`.\(memberName)()` called without `using:` parameter; results are non-deterministic",
-                            node: Syntax(node),
-                            suggestedFix: isTestFile
-                                ? "Use `.\(memberName)(using: &rng)` with a generator the test seeds itself"
-                                : "Use `.\(memberName)(using: &rng)` with an injected RandomNumberGenerator"
-                        )
-                    }
-                }
-            }
+            checkShuffleCall(node, memberName: memberName)
         }
 
         return .visitChildren
+    }
+
+    /// Reports `.random()` called without seed injection in a function that takes no generator.
+    private func checkRandomCall(_ node: MemberAccessExprSyntax) {
+        // Only flag if the member access is part of a function call
+        guard let parent = node.parent, parent.is(FunctionCallExprSyntax.self) else { return }
+        // Check if this call has a `using:` argument (seed-injected)
+        if let call = parent.as(FunctionCallExprSyntax.self),
+           callHasUsingArgument(call) {
+            return
+        }
+
+        if !functionHasRNGParameter && !isExemptFunction(), !ownedBySecurityRules(parent) {
+            emitDiagnostic(
+                ruleId: "stochastic-no-seed",
+                message: "`.random()` called without seed injection; enclosing function should accept `inout some RandomNumberGenerator`",
+                node: Syntax(node),
+                suggestedFix: "Add `using rng: inout some RandomNumberGenerator` parameter to the enclosing function"
+            )
+        }
+    }
+
+    /// Reports `.shuffled()` / `.shuffle()` with neither a `using:` nor an inout argument.
+    private func checkShuffleCall(_ node: MemberAccessExprSyntax, memberName: String) {
+        guard let parent = node.parent, parent.is(FunctionCallExprSyntax.self),
+              let call = parent.as(FunctionCallExprSyntax.self),
+              !callHasUsingArgument(call),
+              !callHasInoutArgument(call) else { return }
+        guard !functionHasRNGParameter && !isExemptFunction() else { return }
+        emitDiagnostic(
+            ruleId: "stochastic-collection-shuffle",
+            message: "`.\(memberName)()` called without `using:` parameter; results are non-deterministic",
+            node: Syntax(node),
+            suggestedFix: isTestFile
+                ? "Use `.\(memberName)(using: &rng)` with a generator the test seeds itself"
+                : "Use `.\(memberName)(using: &rng)` with an injected RandomNumberGenerator"
+        )
     }
 
     // MARK: - Declaration Reference Detection (SystemRandomNumberGenerator, global funcs)
@@ -326,32 +332,22 @@ final class StochasticVisitor: SyntaxVisitor {
         let parameterList = node.signature.parameterClause.parameters
 
         // Check parameter types for RandomNumberGenerator
-        for param in parameterList {
-            let typeText = param.type.trimmedDescription
-            if typeText.contains("RandomNumberGenerator") {
-                return true
-            }
+        if parameterList.contains(where: { $0.type.trimmedDescription.contains("RandomNumberGenerator") }) {
+            return true
         }
 
         // Check generic where clause constraints
-        if let genericWhereClause = node.genericWhereClause {
-            for requirement in genericWhereClause.requirements {
-                let reqText = requirement.trimmedDescription
-                if reqText.contains("RandomNumberGenerator") {
-                    return true
-                }
-            }
+        if let genericWhereClause = node.genericWhereClause,
+           genericWhereClause.requirements.contains(where: { $0.trimmedDescription.contains("RandomNumberGenerator") }) {
+            return true
         }
 
         // Check generic parameter clause constraints (e.g., <G: RandomNumberGenerator>)
-        if let genericParamClause = node.genericParameterClause {
-            for param in genericParamClause.parameters {
-                if let inheritedType = param.inheritedType {
-                    if inheritedType.trimmedDescription.contains("RandomNumberGenerator") {
-                        return true
-                    }
-                }
-            }
+        if let genericParamClause = node.genericParameterClause,
+           genericParamClause.parameters.contains(where: {
+               $0.inheritedType?.trimmedDescription.contains("RandomNumberGenerator") == true
+           }) {
+            return true
         }
 
         return false

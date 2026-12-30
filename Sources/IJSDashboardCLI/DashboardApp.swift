@@ -53,28 +53,17 @@ public enum DashboardApp: Sendable {
         corpusPath: String? = nil,
         initialWeek: String? = nil
     ) {
-        var currentPortfolio = portfolio
-        var sortedProjects = projects.sorted { $0.projectID < $1.projectID }
-        // When the caller loaded through `CorpusHistories`, the runs carry no diagnostics and
-        // the findings for each project's present state are held beside them; a reload then
-        // re-reads only the projects that changed. `allRuns` alone is the older calling
-        // convention — full runs, replaced wholesale — and still works.
-        var currentHistories = histories ?? CorpusHistories()
-        var currentAllRuns = histories?.runs ?? allRuns
-        var currentPulse = pulse
-        var currentManifest = manifest
-        let activeIDs = sortedProjects.filter { $0.lifecycle == .active }.map(\.projectID)
-        var state = DashboardState(projectIDs: activeIDs)
-        state.updateGroups(currentManifest.groups)
-        var lastReloadTime = Date.now
-
-        if let corpusReader {
-            let labels = corpusReader.listAvailableLabels()
-            state.setAvailableLabels(labels, selecting: initialWeek)
-            if let initialWeek, let loaded = corpusReader.loadPulse(label: initialWeek) {
-                currentPulse = loaded
-            }
-        }
+        var loop = EventLoop(
+            portfolio: portfolio,
+            projects: projects,
+            allRuns: allRuns,
+            histories: histories,
+            corpusReader: corpusReader,
+            pulse: pulse,
+            manifest: manifest,
+            corpusPath: corpusPath,
+            initialWeek: initialWeek
+        )
 
         // No `setvbuf(stdout, …)`. It configured a stdio buffer this module never writes
         // through — every frame goes out via `write(1, …)` below, and there is not one
@@ -100,244 +89,329 @@ public enum DashboardApp: Sendable {
         let terminal = RawTerminal()
         let reader = KeyReader(terminal: terminal)
 
-        var lastContent = ""
-        var lastWidth = 0
-        var lastHeight = 0
-        var needsRedraw = true
-        var eofReached = false
-
-        while !dashboardShouldExit.load(ordering: .acquiring) && !state.shouldQuit && !eofReached {
+        while !dashboardShouldExit.load(ordering: .acquiring) && !loop.state.shouldQuit && !loop.eofReached {
             // `autoreleasepool` needs the Objective-C runtime, which Linux has no version
             // of. The pool matters on Darwin: this loop redraws a frame per iteration and
             // the framework objects behind `TerminalSize.current()` accumulate without it.
             // Where there is no such runtime there is nothing to drain, so the body runs
             // directly rather than through a shim that would only pretend to.
             withAutoreleasePoolIfAvailable {
-                let size = TerminalSize.current()
-                let cols = max(size.columns, 20)
-                let rows = size.rows
-
-                if cols != lastWidth || rows != lastHeight {
-                    lastContent = ""
-                    lastWidth = cols
-                    lastHeight = rows
-                    needsRedraw = true
-                }
-
-                state.terminalHeight = rows
-                // The compact pulse line adds a chrome row above the table; keep
-                // click/scroll hit-testing aligned with what actually renders.
-                state.hasPulseHeader = currentPulse != nil
-
-                if needsRedraw {
-                    let frame: String
-                    switch state.currentView {
-                    case .portfolio:
-                        frame = PortfolioTUIView.render(
-                            portfolio: currentPortfolio,
-                            projects: sortedProjects,
-                            allRuns: currentAllRuns,
-                            state: state,
-                            width: cols,
-                            pulse: currentPulse
-                        )
-                    case .groupDetail:
-                        guard let groupID = state.selectedGroupID else {
-                            frame = ""
-                            break
-                        }
-                        let memberIDs = currentManifest.groups[groupID] ?? []
-                        let memberProjects = sortedProjects.filter { memberIDs.contains($0.projectID) }
-                        let snapshots = currentPulse?.groupSnapshots?[groupID]
-                        frame = GroupDetailTUIView.render(
-                            groupID: groupID,
-                            memberProjects: memberProjects,
-                            groupSnapshots: snapshots,
-                            pulse: currentPulse,
-                            state: state,
-                            width: cols,
-                            manifest: currentManifest
-                        )
-                    case .reviews:
-                        frame = ReviewsTUIView.render(state: state, width: cols)
-                    case .projectDetail:
-                        guard let projectID = state.detailProjectID ?? state.selectedProjectID,
-                              let project = sortedProjects.first(where: { $0.projectID == projectID }) else {
-                            frame = ""
-                            break
-                        }
-                        let runs = currentAllRuns[projectID] ?? []
-                        let trends = TrendComputer.dailyPassRate(from: runs)
-                        frame = ProjectDetailTUIView.render(
-                            project: project,
-                            trends: trends,
-                            runs: runs,
-                            state: state,
-                            width: cols,
-                            pulse: currentPulse,
-                            manifest: currentManifest
-                        )
-                    }
-
-                    var allLines = frame.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).map(String.init)
-                    while allLines.last?.isEmpty == true { allLines.removeLast() }
-
-                    state.clampScroll(contentLines: allLines.count)
-
-                    var output = ANSICodes.clearScreen
-                    let visibleCount = min(rows, allLines.count - state.scrollOffset)
-                    for i in 0..<visibleCount {
-                        let line = allLines[state.scrollOffset + i]
-                        let truncated = ANSIStringMetrics.truncateVisible(line, to: cols)
-                        output += "\u{001B}[\(i + 1);1H" + truncated
-                    }
-
-                    let maxScroll = allLines.count - rows
-                    if maxScroll > 0 {
-                        let pct = Int((Double(state.scrollOffset) / Double(maxScroll) * 100).rounded())
-                        let indicator = ANSICodes.dim + "[\(pct)%]" + ANSICodes.reset
-                        let indicatorCol = max(1, cols - 5)
-                        output += "\u{001B}[\(rows);\(indicatorCol)H" + indicator
-                    }
-
-                    if output != lastContent {
-                        writeToStdout(output)
-                        lastContent = output
-                    }
-
-                    needsRedraw = false
-                }
-
-                if stdinReady(timeoutMs: 500) {
-                    guard let key = reader.readKey() else {
-                        eofReached = true
-                        return
-                    }
-                    if let input = mapKey(key, textEntryActive: state.isTextEntryActive) {
-                        let previousSortKey = state.sortKey
-                        let previousSortAsc = state.sortAscending
-                        state.handleInput(input)
-                        needsRedraw = true
-
-                        if state.sortKey != previousSortKey || state.sortAscending != previousSortAsc {
-                            let ids = PortfolioTUIView.sortedActiveIDs(
-                                from: sortedProjects,
-                                sortKey: state.sortKey,
-                                sortAscending: state.sortAscending
-                            )
-                            state.updateProjectIDs(ids)
-                        }
-                    }
-                }
-
-                // The findings inbox tracks the detail subject's composite state
-                // — each checker's latest standard-mode run (Phase 3a §7).
-                // Rebuilt when the subject or its runs change.
-                if state.currentView == .projectDetail,
-                   let projectID = state.detailProjectID ?? state.selectedProjectID {
-                    let results = currentHistories.latestResults[projectID]
-                        ?? TimestampedRun.latestStandardResults(of: currentAllRuns[projectID] ?? [])
-                    let rows = FindingsInbox.items(fromResults: results).map { item in
-                        InboxRow(
-                            ruleId: item.ruleId ?? "(no rule id)",
-                            message: item.message,
-                            filePath: item.filePath,
-                            lineNumber: item.lineNumber,
-                            acknowledgeable: item.isAcknowledgeable)
-                    }
-                    if rows != state.inboxRows {
-                        state.setInboxRows(rows)
-                        needsRedraw = true
-                    }
-                }
-
-                // The Reviews view mirrors the shared review store on every
-                // pass (cheap read; corpusd will serve this later).
-                if state.currentView == .reviews, let corpusPath {
-                    let rows = ReviewStore.pending(corpusPath: corpusPath)
-                    if rows != state.reviewRows {
-                        state.setReviewRows(rows)
-                        needsRedraw = true
-                    }
-                }
-
-                // Approve/reject from the Reviews view — the queue enforces
-                // the distinct-second-identity rule; we surface its verdict.
-                if let action = state.pendingReviewAction {
-                    consumeReviewAction(action, corpusPath: corpusPath, state: &state)
-                    state.clearPendingReviewAction()
-                    needsRedraw = true
-                }
-
-                // Acknowledge-in-place: write the marker at the flagged
-                // location. Governed rules (review policy) hold for a second
-                // identity instead of writing immediately.
-                if let request = state.pendingAcknowledge {
-                    consumeAcknowledge(
-                        request, allRuns: currentAllRuns, reader: corpusReader,
-                        corpusPath: corpusPath, state: &state)
-                    state.clearPendingAcknowledge()
-                    needsRedraw = true
-                }
-
-                // Calibrate wizard completion → a JudgmentCalibration in the
-                // corpus, via the same transport every other writer uses.
-                if let request = state.pendingCalibration {
-                    consumeCalibration(request, corpusPath: corpusPath, state: &state)
-                    state.clearPendingCalibration()
-                    needsRedraw = true
-                }
-
-                if let override = state.pendingTierOverride {
-                    let existing = currentManifest.projects[override.projectID]
-                    currentManifest.projects[override.projectID] = CorpusManifestEntry(
-                        lifecycle: existing?.lifecycle ?? .active,
-                        reason: existing?.reason,
-                        changedAt: existing?.changedAt ?? Date(),
-                        tierOverride: override.tier
-                    )
-                    if let corpusPath {
-                        let manifestURL = URL(fileURLWithPath: "\(corpusPath)/manifest.yml") // SAFETY: writes to configured corpus path
-                        do {
-                            try currentManifest.save(to: manifestURL)
-                        } catch {
-                            logger.warning("Failed to save manifest to \(manifestURL.path, privacy: .public): \(error.localizedDescription, privacy: .public)")
-                        }
-                    }
-                    state.clearPendingTierOverride()
-                    needsRedraw = true
-                }
-
-                if state.labelChanged, let corpusReader,
-                   let selectedLabel = state.selectedLabel {
-                    currentPulse = corpusReader.loadPulse(label: selectedLabel)
-                    state.clearLabelChanged()
-                    lastContent = ""
-                    needsRedraw = true
-                }
-
-                if let corpusReader,
-                   Date.now.timeIntervalSince(lastReloadTime) >= reloadIntervalSeconds {
-                    reloadData(
-                        reader: corpusReader,
-                        portfolio: &currentPortfolio,
-                        projects: &sortedProjects,
-                        allRuns: &currentAllRuns,
-                        histories: &currentHistories,
-                        state: &state,
-                        pulse: &currentPulse,
-                        manifest: &currentManifest
-                    )
-                    lastReloadTime = Date.now
-                    lastContent = ""
-                    needsRedraw = true
-                }
+                loop.iterate(keyReader: reader)
             }
         }
 
         writeToStdout(mouseDisableSequence)
         writeToStdout(CursorControl.show)
         _ = screen
+    }
+
+    /// The mutable state of one dashboard session, and the steps of a single pass of its
+    /// event loop. Each pass sizes the terminal, redraws if needed, reads one key, then
+    /// applies whatever the state machine queued (inbox, reviews, acknowledge, calibrate,
+    /// tier override, week change, periodic reload) — in that order.
+    private struct EventLoop {
+        var portfolio: PortfolioSummary
+        var projects: [ProjectSummary]
+        // When the caller loaded through `CorpusHistories`, the runs carry no diagnostics and
+        // the findings for each project's present state are held beside them; a reload then
+        // re-reads only the projects that changed. `allRuns` alone is the older calling
+        // convention — full runs, replaced wholesale — and still works.
+        var histories: CorpusHistories
+        var allRuns: [String: [TimestampedRun]]
+        var pulse: InstitutionalPulse?
+        var manifest: CorpusManifest
+        var state: DashboardState
+        var lastReloadTime = Date.now
+        let corpusReader: CorpusReader?
+        let corpusPath: String?
+
+        var lastContent = ""
+        var lastWidth = 0
+        var lastHeight = 0
+        var needsRedraw = true
+        var eofReached = false
+
+        init(
+            portfolio: PortfolioSummary,
+            projects: [ProjectSummary],
+            allRuns: [String: [TimestampedRun]],
+            histories: CorpusHistories?,
+            corpusReader: CorpusReader?,
+            pulse: InstitutionalPulse?,
+            manifest: CorpusManifest,
+            corpusPath: String?,
+            initialWeek: String?
+        ) {
+            let sortedProjects = projects.sorted { $0.projectID < $1.projectID }
+            self.portfolio = portfolio
+            self.projects = sortedProjects
+            self.histories = histories ?? CorpusHistories()
+            self.allRuns = histories?.runs ?? allRuns
+            self.pulse = pulse
+            self.manifest = manifest
+            self.corpusReader = corpusReader
+            self.corpusPath = corpusPath
+            let activeIDs = sortedProjects.filter { $0.lifecycle == .active }.map(\.projectID)
+            var state = DashboardState(projectIDs: activeIDs)
+            state.updateGroups(manifest.groups)
+            if let corpusReader {
+                let labels = corpusReader.listAvailableLabels()
+                state.setAvailableLabels(labels, selecting: initialWeek)
+                if let initialWeek, let loaded = corpusReader.loadPulse(label: initialWeek) {
+                    self.pulse = loaded
+                }
+            }
+            self.state = state
+        }
+
+        /// One pass of the event loop.
+        mutating func iterate(keyReader: KeyReader) {
+            let size = TerminalSize.current()
+            let cols = max(size.columns, 20)
+            let rows = size.rows
+
+            if cols != lastWidth || rows != lastHeight {
+                lastContent = ""
+                lastWidth = cols
+                lastHeight = rows
+                needsRedraw = true
+            }
+
+            state.terminalHeight = rows
+            // The compact pulse line adds a chrome row above the table; keep
+            // click/scroll hit-testing aligned with what actually renders.
+            state.hasPulseHeader = pulse != nil
+
+            if needsRedraw {
+                draw(rows: rows, cols: cols)
+            }
+
+            if stdinReady(timeoutMs: 500) {
+                guard let key = keyReader.readKey() else {
+                    eofReached = true
+                    return
+                }
+                handleKey(key)
+            }
+
+            refreshInbox()
+            refreshReviews()
+            consumePendingRequests()
+            applyPendingTierOverride()
+            reloadPulseIfLabelChanged()
+            reloadIfDue()
+        }
+
+        /// The frame for the current view, before scrolling and truncation.
+        private func renderFrame(cols: Int) -> String {
+            switch state.currentView {
+            case .portfolio:
+                return PortfolioTUIView.render(
+                    portfolio: portfolio,
+                    projects: projects,
+                    allRuns: allRuns,
+                    state: state,
+                    width: cols,
+                    pulse: pulse
+                )
+            case .groupDetail:
+                guard let groupID = state.selectedGroupID else { return "" }
+                let memberIDs = manifest.groups[groupID] ?? []
+                let memberProjects = projects.filter { memberIDs.contains($0.projectID) }
+                let snapshots = pulse?.groupSnapshots?[groupID]
+                return GroupDetailTUIView.render(
+                    groupID: groupID,
+                    memberProjects: memberProjects,
+                    groupSnapshots: snapshots,
+                    pulse: pulse,
+                    state: state,
+                    width: cols,
+                    manifest: manifest
+                )
+            case .reviews:
+                return ReviewsTUIView.render(state: state, width: cols)
+            case .projectDetail:
+                guard let projectID = state.detailProjectID ?? state.selectedProjectID,
+                      let project = projects.first(where: { $0.projectID == projectID }) else {
+                    return ""
+                }
+                let runs = allRuns[projectID] ?? []
+                let trends = TrendComputer.dailyPassRate(from: runs)
+                return ProjectDetailTUIView.render(
+                    project: project,
+                    trends: trends,
+                    runs: runs,
+                    state: state,
+                    width: cols,
+                    pulse: pulse,
+                    manifest: manifest
+                )
+            }
+        }
+
+        /// Renders the current view, clips it to the visible window and writes it if it
+        /// differs from the last frame written.
+        private mutating func draw(rows: Int, cols: Int) {
+            let frame = renderFrame(cols: cols)
+            var allLines = frame.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).map(String.init)
+            while allLines.last?.isEmpty == true { allLines.removeLast() }
+
+            state.clampScroll(contentLines: allLines.count)
+
+            var output = ANSICodes.clearScreen
+            let visibleCount = min(rows, allLines.count - state.scrollOffset)
+            for i in 0..<visibleCount {
+                let line = allLines[state.scrollOffset + i]
+                let truncated = ANSIStringMetrics.truncateVisible(line, to: cols)
+                output += "\u{001B}[\(i + 1);1H" + truncated
+            }
+
+            let maxScroll = allLines.count - rows
+            if maxScroll > 0 {
+                let pct = Int((Double(state.scrollOffset) / Double(maxScroll) * 100).rounded())
+                let indicator = ANSICodes.dim + "[\(pct)%]" + ANSICodes.reset
+                let indicatorCol = max(1, cols - 5)
+                output += "\u{001B}[\(rows);\(indicatorCol)H" + indicator
+            }
+
+            if output != lastContent {
+                writeToStdout(output)
+                lastContent = output
+            }
+
+            needsRedraw = false
+        }
+
+        /// Feeds one key to the state machine, re-sorting the project list if the sort changed.
+        private mutating func handleKey(_ key: Key) {
+            guard let input = mapKey(key, textEntryActive: state.isTextEntryActive) else { return }
+            let previousSortKey = state.sortKey
+            let previousSortAsc = state.sortAscending
+            state.handleInput(input)
+            needsRedraw = true
+
+            guard state.sortKey != previousSortKey || state.sortAscending != previousSortAsc else { return }
+            let ids = PortfolioTUIView.sortedActiveIDs(
+                from: projects,
+                sortKey: state.sortKey,
+                sortAscending: state.sortAscending
+            )
+            state.updateProjectIDs(ids)
+        }
+
+        /// The findings inbox tracks the detail subject's composite state
+        /// — each checker's latest standard-mode run (Phase 3a §7).
+        /// Rebuilt when the subject or its runs change.
+        private mutating func refreshInbox() {
+            guard state.currentView == .projectDetail,
+                  let projectID = state.detailProjectID ?? state.selectedProjectID else { return }
+            let results = histories.latestResults[projectID]
+                ?? TimestampedRun.latestStandardResults(of: allRuns[projectID] ?? [])
+            let rows = FindingsInbox.items(fromResults: results).map { item in
+                InboxRow(
+                    ruleId: item.ruleId ?? "(no rule id)",
+                    message: item.message,
+                    filePath: item.filePath,
+                    lineNumber: item.lineNumber,
+                    acknowledgeable: item.isAcknowledgeable)
+            }
+            if rows != state.inboxRows {
+                state.setInboxRows(rows)
+                needsRedraw = true
+            }
+        }
+
+        /// The Reviews view mirrors the shared review store on every
+        /// pass (cheap read; corpusd will serve this later).
+        private mutating func refreshReviews() {
+            guard state.currentView == .reviews, let corpusPath else { return }
+            let rows = ReviewStore.pending(corpusPath: corpusPath)
+            if rows != state.reviewRows {
+                state.setReviewRows(rows)
+                needsRedraw = true
+            }
+        }
+
+        /// Applies the review action, acknowledge and calibration the state machine queued.
+        private mutating func consumePendingRequests() {
+            // Approve/reject from the Reviews view — the queue enforces
+            // the distinct-second-identity rule; we surface its verdict.
+            if let action = state.pendingReviewAction {
+                consumeReviewAction(action, corpusPath: corpusPath, state: &state)
+                state.clearPendingReviewAction()
+                needsRedraw = true
+            }
+
+            // Acknowledge-in-place: write the marker at the flagged
+            // location. Governed rules (review policy) hold for a second
+            // identity instead of writing immediately.
+            if let request = state.pendingAcknowledge {
+                consumeAcknowledge(
+                    request, allRuns: allRuns, reader: corpusReader,
+                    corpusPath: corpusPath, state: &state)
+                state.clearPendingAcknowledge()
+                needsRedraw = true
+            }
+
+            // Calibrate wizard completion → a JudgmentCalibration in the
+            // corpus, via the same transport every other writer uses.
+            if let request = state.pendingCalibration {
+                consumeCalibration(request, corpusPath: corpusPath, state: &state)
+                state.clearPendingCalibration()
+                needsRedraw = true
+            }
+        }
+
+        /// Records a queued tier override in the manifest and saves it to the corpus.
+        private mutating func applyPendingTierOverride() {
+            guard let override = state.pendingTierOverride else { return }
+            let existing = manifest.projects[override.projectID]
+            manifest.projects[override.projectID] = CorpusManifestEntry(
+                lifecycle: existing?.lifecycle ?? .active,
+                reason: existing?.reason,
+                changedAt: existing?.changedAt ?? Date(),
+                tierOverride: override.tier
+            )
+            if let corpusPath {
+                let manifestURL = URL(fileURLWithPath: "\(corpusPath)/manifest.yml") // SAFETY: writes to configured corpus path
+                do {
+                    try manifest.save(to: manifestURL)
+                } catch {
+                    logger.warning("Failed to save manifest to \(manifestURL.path, privacy: .public): \(error.localizedDescription, privacy: .public)")
+                }
+            }
+            state.clearPendingTierOverride()
+            needsRedraw = true
+        }
+
+        /// Loads the pulse for a newly selected week label.
+        private mutating func reloadPulseIfLabelChanged() {
+            guard state.labelChanged, let corpusReader,
+                  let selectedLabel = state.selectedLabel else { return }
+            pulse = corpusReader.loadPulse(label: selectedLabel)
+            state.clearLabelChanged()
+            lastContent = ""
+            needsRedraw = true
+        }
+
+        /// Re-reads the corpus once `reloadIntervalSeconds` have passed since the last read.
+        private mutating func reloadIfDue() {
+            guard let corpusReader,
+                  Date.now.timeIntervalSince(lastReloadTime) >= reloadIntervalSeconds else { return }
+            reloadData(
+                reader: corpusReader,
+                portfolio: &portfolio,
+                projects: &projects,
+                allRuns: &allRuns,
+                histories: &histories,
+                state: &state,
+                pulse: &pulse,
+                manifest: &manifest
+            )
+            lastReloadTime = Date.now
+            lastContent = ""
+            needsRedraw = true
+        }
     }
 
     /// Applies a confirmed acknowledge: writes the marker at the flagged
@@ -351,20 +425,8 @@ public enum DashboardApp: Sendable {
         corpusPath: String?,
         state: inout DashboardState
     ) {
-        // The held runs carry no diagnostics, and an acknowledgement is about one finding in
-        // the latest run — so that run is read whole, now, from the corpus. Without a reader
-        // the held runs are the caller's full ones and the newest of them is used.
-        var latestRun = allRuns[request.projectID]?
-            .max(by: { $0.metadata.timestamp < $1.metadata.timestamp })
-        if let reader {
-            do {
-                latestRun = try reader.loadLatestRun(for: request.projectID)
-            } catch {
-                logger.warning("Failed to read the latest run of \(request.projectID, privacy: .public) for an acknowledgement: \(error.localizedDescription, privacy: .public)")
-                state.statusMessage = "Could not read the latest run of \(request.projectID) — nothing acknowledged."
-                return
-            }
-        }
+        guard case .success(let latestRun) = latestRunForAcknowledge(
+            request, allRuns: allRuns, reader: reader, state: &state) else { return }
         guard let latest = latestRun else {
             state.statusMessage = "No runs for \(request.projectID) — nothing to acknowledge."
             return
@@ -381,6 +443,42 @@ public enum DashboardApp: Sendable {
             reviews: corpusPath.map { ReviewStore.all(corpusPath: $0) } ?? [],
             ruleId: item.ruleId ?? "",
             reason: request.reason)
+        apply(decision, to: item, request: request, corpusPath: corpusPath, state: &state)
+    }
+
+    /// The run an acknowledgement is resolved against, or `.failure` once the status message
+    /// has been set because the corpus could not be read.
+    ///
+    /// The held runs carry no diagnostics, and an acknowledgement is about one finding in
+    /// the latest run — so that run is read whole, now, from the corpus. Without a reader
+    /// the held runs are the caller's full ones and the newest of them is used.
+    private static func latestRunForAcknowledge(
+        _ request: AcknowledgeRequest,
+        allRuns: [String: [TimestampedRun]],
+        reader: CorpusReader?,
+        state: inout DashboardState
+    ) -> Result<TimestampedRun?, any Error> {
+        guard let reader else {
+            return .success(allRuns[request.projectID]?
+                .max(by: { $0.metadata.timestamp < $1.metadata.timestamp }))
+        }
+        do {
+            return .success(try reader.loadLatestRun(for: request.projectID))
+        } catch {
+            logger.warning("Failed to read the latest run of \(request.projectID, privacy: .public) for an acknowledgement: \(error.localizedDescription, privacy: .public)")
+            state.statusMessage = "Could not read the latest run of \(request.projectID) — nothing acknowledged."
+            return .failure(error)
+        }
+    }
+
+    /// Carries out the governed-acknowledge decision for one inbox item.
+    private static func apply(
+        _ decision: GovernedAcknowledge.Action,
+        to item: InboxItem,
+        request: AcknowledgeRequest,
+        corpusPath: String?,
+        state: inout DashboardState
+    ) {
         switch decision {
         case .writeMarker:
             do {

@@ -134,21 +134,7 @@ final class LoggingVisitor: SyntaxVisitor {
             let name = declRef.baseName.text
             if name == "print" || name == "debugPrint" {
                 hasPrintOrNSLog = true
-                if !isCLI {
-                    let line = startLine(of: Syntax(node))
-                    if isExempted(line: line, keyword: "logging:", ruleId: "logging.print-statement") {
-                        // Silenced, and recorded as silenced by `isExempted`.
-                    } else {
-                        diagnostics.append(Diagnostic(
-                            severity: .error,
-                            message: "print() should not be used in production code; use os.Logger instead",
-                            filePath: fileName,
-                            lineNumber: line,
-                            ruleId: "logging.print-statement",
-                            suggestedFix: "Replace print() with os.Logger"
-                        ))
-                    }
-                }
+                checkPrintStatement(node)
             } else if name == "NSLog" {
                 hasPrintOrNSLog = true
             }
@@ -165,6 +151,24 @@ final class LoggingVisitor: SyntaxVisitor {
         checkBareLoggerInit(node)
 
         return .visitChildren
+    }
+
+    /// Reports a `print`/`debugPrint` call outside a CLI target, unless exempted.
+    private func checkPrintStatement(_ node: FunctionCallExprSyntax) {
+        guard !isCLI else { return }
+        let line = startLine(of: Syntax(node))
+        if isExempted(line: line, keyword: "logging:", ruleId: "logging.print-statement") {
+            // Silenced, and recorded as silenced by `isExempted`.
+        } else {
+            diagnostics.append(Diagnostic(
+                severity: .error,
+                message: "print() should not be used in production code; use os.Logger instead",
+                filePath: fileName,
+                lineNumber: line,
+                ruleId: "logging.print-statement",
+                suggestedFix: "Replace print() with os.Logger"
+            ))
+        }
     }
 
     // MARK: - Rule 4: missing-privacy

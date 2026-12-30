@@ -77,18 +77,7 @@ public enum TutorialAuditor {
         var lastFileForName: [String: String] = [:]
 
         for code in codes {
-            if let previous = code.previousFile {
-                if TutorialDiscovery.resource(named: previous, in: catalogue) == nil {
-                    problems.append(missing(previous, at: code.line))
-                }
-                let expected = lastFileForName[code.name]
-                if expected != previous {
-                    problems.append(TutorialProblem(
-                        kind: .previousMismatch, line: code.line, file: previous, fileLine: nil,
-                        message: "previousFile '\(previous)' is not the file of the step before this one for '\(code.name)' ("
-                            + (expected.map { "'\($0)'" } ?? "there is none") + ")"))
-                }
-            }
+            problems += previousFileProblems(code, expected: lastFileForName[code.name], catalogue: catalogue)
             lastFileForName[code.name] = code.file
 
             guard let resource = TutorialDiscovery.resource(named: code.file, in: catalogue) else {
@@ -112,6 +101,25 @@ public enum TutorialAuditor {
         return TutorialVerdict(
             tutorialPath: tutorial.path, directives: codes.count, filesChecked: checked.count,
             problems: problems.sorted { ($0.line, $0.fileLine ?? 0) < ($1.line, $1.fileLine ?? 0) }, barrier: barrier)
+    }
+
+    /// A step's `previousFile:` must exist, and must be the file the step before it showed
+    /// under the same name (`expected`).
+    private static func previousFileProblems(
+        _ code: TutorialCode, expected: String?, catalogue: URL
+    ) -> [TutorialProblem] {
+        guard let previous = code.previousFile else { return [] }
+        var problems: [TutorialProblem] = []
+        if TutorialDiscovery.resource(named: previous, in: catalogue) == nil {
+            problems.append(missing(previous, at: code.line))
+        }
+        if expected != previous {
+            problems.append(TutorialProblem(
+                kind: .previousMismatch, line: code.line, file: previous, fileLine: nil,
+                message: "previousFile '\(previous)' is not the file of the step before this one for '\(code.name)' ("
+                    + (expected.map { "'\($0)'" } ?? "there is none") + ")"))
+        }
+        return problems
     }
 
     private static func missing(_ file: String, at line: Int) -> TutorialProblem {

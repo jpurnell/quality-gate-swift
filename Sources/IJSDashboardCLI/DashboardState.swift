@@ -448,34 +448,50 @@ public struct DashboardState: Sendable {
         case .escape:
             textEntrySession = nil
         case .enter:
-            let text = session.buffer.trimmingCharacters(in: .whitespaces)
-            guard !text.isEmpty else { return } // required — stay on the step
-            switch session.purpose {
-            case .acknowledgeReason(let itemIndex):
-                if let projectID = detailProjectID ?? selectedProjectID {
-                    pendingAcknowledge = AcknowledgeRequest(
-                        projectID: projectID, itemIndex: itemIndex, reason: text)
-                }
-                textEntrySession = nil
-            case .calibrate(let step, var collected):
-                collected[step] = text
-                if let next = CalibrateStep(rawValue: step.rawValue + 1) {
-                    textEntrySession = (.calibrate(step: next, collected: collected), "")
-                } else {
-                    if let projectID = detailProjectID ?? selectedProjectID {
-                        pendingCalibration = CalibrationRequest(
-                            projectID: projectID, fields: collected)
-                    }
-                    textEntrySession = nil
-                }
-            case .rejectReason(let reviewID):
-                pendingReviewAction = ReviewActionRequest(
-                    reviewID: reviewID, action: .reject, reason: text)
-                textEntrySession = nil
-            }
+            submitTextEntry(session)
         default:
             break // arrows etc. have no meaning inside a text field
         }
+    }
+
+    /// Completes the current text-entry step. An empty entry is refused and the step stays.
+    private mutating func submitTextEntry(_ session: (purpose: TextEntryPurpose, buffer: String)) {
+        let text = session.buffer.trimmingCharacters(in: .whitespaces)
+        guard !text.isEmpty else { return } // required — stay on the step
+        switch session.purpose {
+        case .acknowledgeReason(let itemIndex):
+            if let projectID = detailProjectID ?? selectedProjectID {
+                pendingAcknowledge = AcknowledgeRequest(
+                    projectID: projectID, itemIndex: itemIndex, reason: text)
+            }
+            textEntrySession = nil
+        case .calibrate(let step, let collected):
+            advanceCalibration(from: step, collected: collected, answer: text)
+        case .rejectReason(let reviewID):
+            pendingReviewAction = ReviewActionRequest(
+                reviewID: reviewID, action: .reject, reason: text)
+            textEntrySession = nil
+        }
+    }
+
+    /// Records one calibrate-wizard answer and moves to the next step, or queues the
+    /// calibration once the last step is answered.
+    private mutating func advanceCalibration(
+        from step: CalibrateStep,
+        collected: [CalibrateStep: String],
+        answer text: String
+    ) {
+        var collected = collected
+        collected[step] = text
+        if let next = CalibrateStep(rawValue: step.rawValue + 1) {
+            textEntrySession = (.calibrate(step: next, collected: collected), "")
+            return
+        }
+        if let projectID = detailProjectID ?? selectedProjectID {
+            pendingCalibration = CalibrationRequest(
+                projectID: projectID, fields: collected)
+        }
+        textEntrySession = nil
     }
 
     /// Clamps scroll offset to the valid range for the given content height.
@@ -496,41 +512,16 @@ public struct DashboardState: Sendable {
             selectedIndex = max(selectedIndex - 1, 0)
             ensureSelectionVisible()
         case .arrowLeft:
-            if let groupID = selectedGroupID {
-                expandedGroups.remove(groupID)
-            } else {
-                guard let idx = selectedLabelIndex, idx > 0 else { return }
-                selectedLabelIndex = idx - 1
-                labelChanged = true
-                scrollOffset = 0
-            }
+            collapseGroupOrStepLabel(by: -1)
         case .arrowRight:
-            if let groupID = selectedGroupID {
-                expandedGroups.insert(groupID)
-            } else {
-                guard let idx = selectedLabelIndex, idx < availableLabels.count - 1 else { return }
-                selectedLabelIndex = idx + 1
-                labelChanged = true
-                scrollOffset = 0
-            }
+            collapseGroupOrStepLabel(by: 1)
         case .scrollDown:
             scrollOffset += 3
         case .scrollUp:
             scrollOffset = max(0, scrollOffset - 3)
         case .enter:
             guard !rows.isEmpty, selectedIndex < rows.count else { return }
-            switch rows[selectedIndex] {
-            case .group:
-                currentView = .groupDetail
-                selectedGroupMemberIndex = 0
-                scrollOffset = 0
-            case .project(let projectID):
-                detailProjectID = projectID
-                returnView = .portfolio
-                currentView = .projectDetail
-                selectedTab = .summary
-                scrollOffset = 0
-            }
+            openPortfolioRow(rows[selectedIndex])
         case .quit, .escape:
             shouldQuit = true
         case .pageDown:
@@ -541,18 +532,7 @@ public struct DashboardState: Sendable {
             let clickedIndex = row - portfolioHeaderLines - 1 + scrollOffset
             if clickedIndex >= 0, clickedIndex < rows.count {
                 selectedIndex = clickedIndex
-                switch rows[clickedIndex] {
-                case .group:
-                    currentView = .groupDetail
-                    selectedGroupMemberIndex = 0
-                    scrollOffset = 0
-                case .project(let projectID):
-                    detailProjectID = projectID
-                    returnView = .portfolio
-                    currentView = .projectDetail
-                    selectedTab = .summary
-                    scrollOffset = 0
-                }
+                openPortfolioRow(rows[clickedIndex])
             }
         case .reviews:
             currentView = .reviews
@@ -563,25 +543,65 @@ public struct DashboardState: Sendable {
             if sortKey == .name { nameBaseAscending = sortAscending }
             scrollOffset = 0
         case .cycleSort:
-            let allKeys = SortKey.allCases
-            guard let currentIdx = allKeys.firstIndex(of: sortKey) else { return }
-            let nextIdx = (currentIdx + 1) % allKeys.count
-            let nextKey = allKeys[nextIdx]
-            if nextKey == sortKey {
-                sortAscending.toggle()
-                nameBaseAscending = sortAscending
-            } else if nextIdx == 0 {
-                sortKey = nextKey
-                sortAscending = !nameBaseAscending
-                nameBaseAscending = sortAscending
-            } else {
-                sortKey = nextKey
-                sortAscending = true
-            }
-            scrollOffset = 0
+            cycleSortKey()
         default:
             break
         }
+    }
+
+    /// Left (`-1`) collapses the selected group, right (`+1`) expands it; with no group
+    /// selected, either steps the week label in that direction.
+    private mutating func collapseGroupOrStepLabel(by step: Int) {
+        if let groupID = selectedGroupID {
+            if step < 0 {
+                expandedGroups.remove(groupID)
+            } else {
+                expandedGroups.insert(groupID)
+            }
+            return
+        }
+        guard let idx = selectedLabelIndex,
+              step < 0 ? idx > 0 : idx < availableLabels.count - 1 else { return }
+        selectedLabelIndex = idx + step
+        labelChanged = true
+        scrollOffset = 0
+    }
+
+    /// Drills into a portfolio row: a group opens its detail view, a project its summary tab.
+    private mutating func openPortfolioRow(_ row: PortfolioRow) {
+        switch row {
+        case .group:
+            currentView = .groupDetail
+            selectedGroupMemberIndex = 0
+            scrollOffset = 0
+        case .project(let projectID):
+            detailProjectID = projectID
+            returnView = .portfolio
+            currentView = .projectDetail
+            selectedTab = .summary
+            scrollOffset = 0
+        }
+    }
+
+    /// Advances to the next sort key; wrapping back to the first restores the opposite of
+    /// the name sort's base direction.
+    private mutating func cycleSortKey() {
+        let allKeys = SortKey.allCases
+        guard let currentIdx = allKeys.firstIndex(of: sortKey) else { return }
+        let nextIdx = (currentIdx + 1) % allKeys.count
+        let nextKey = allKeys[nextIdx]
+        if nextKey == sortKey {
+            sortAscending.toggle()
+            nameBaseAscending = sortAscending
+        } else if nextIdx == 0 {
+            sortKey = nextKey
+            sortAscending = !nameBaseAscending
+            nameBaseAscending = sortAscending
+        } else {
+            sortKey = nextKey
+            sortAscending = true
+        }
+        scrollOffset = 0
     }
 
     private mutating func ensureSelectionVisible() {
@@ -611,29 +631,13 @@ public struct DashboardState: Sendable {
             currentView = returnView
             scrollOffset = 0
         case .enter:
-            if selectedTab == .summary {
-                tierPickerActive = true
-            } else if selectedTab == .inbox {
-                // Acknowledge-in-place: only rules with a marker path open
-                // the reason prompt; the reason becomes the marker comment.
-                guard selectedInboxIndex < inboxRows.count,
-                      inboxRows[selectedInboxIndex].acknowledgeable else { return }
-                textEntrySession = (.acknowledgeReason(itemIndex: selectedInboxIndex), "")
-            }
+            handleDetailEnter()
         case .calibrate:
             textEntrySession = (.calibrate(step: .ruleId, collected: [:]), "")
         case .arrowDown:
-            if selectedTab == .inbox, !inboxRows.isEmpty {
-                selectedInboxIndex = min(selectedInboxIndex + 1, inboxRows.count - 1)
-            } else {
-                scrollOffset += 1
-            }
+            moveInboxSelectionOrScroll(by: 1)
         case .arrowUp:
-            if selectedTab == .inbox, !inboxRows.isEmpty {
-                selectedInboxIndex = max(selectedInboxIndex - 1, 0)
-            } else {
-                scrollOffset = max(0, scrollOffset - 1)
-            }
+            moveInboxSelectionOrScroll(by: -1)
         case .scrollDown:
             scrollOffset += 3
         case .scrollUp:
@@ -649,6 +653,32 @@ public struct DashboardState: Sendable {
             }
         default:
             break
+        }
+    }
+
+    /// Enter on the summary tab opens the tier picker; on the inbox it opens the
+    /// acknowledge-reason prompt for the selected row.
+    private mutating func handleDetailEnter() {
+        if selectedTab == .summary {
+            tierPickerActive = true
+        } else if selectedTab == .inbox {
+            // Acknowledge-in-place: only rules with a marker path open
+            // the reason prompt; the reason becomes the marker comment.
+            guard selectedInboxIndex < inboxRows.count,
+                  inboxRows[selectedInboxIndex].acknowledgeable else { return }
+            textEntrySession = (.acknowledgeReason(itemIndex: selectedInboxIndex), "")
+        }
+    }
+
+    /// On a non-empty inbox, moves the selection one row (`+1` down, `-1` up);
+    /// anywhere else, scrolls one line.
+    private mutating func moveInboxSelectionOrScroll(by step: Int) {
+        if selectedTab == .inbox, !inboxRows.isEmpty {
+            selectedInboxIndex = step > 0
+                ? min(selectedInboxIndex + 1, inboxRows.count - 1)
+                : max(selectedInboxIndex - 1, 0)
+        } else {
+            scrollOffset = step > 0 ? scrollOffset + 1 : max(0, scrollOffset - 1)
         }
     }
 

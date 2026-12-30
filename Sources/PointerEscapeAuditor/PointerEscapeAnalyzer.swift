@@ -427,16 +427,25 @@ final class PointerEscapeVisitor: SyntaxVisitor {
                 emitAssignedToOuterCapture(at: lhs)
             }
         case .outerMember(let root, let path):
-            let storesClosure = rhsIsClosureCapturingTracked
-            guard storesClosure || isPointerExpression(rhs, tracked: tracked) else { return }
-            guard storedPointerOutlivesBlock(rhs: rhs, tracked: tracked, root: root, path: path) else { return }
-            if storesClosure {
-                emitStoredClosure(at: lhs)
-            } else {
-                emitAssignedToOuterMember(at: lhs, root: root)
-            }
+            handleOuterMemberAssignment(
+                lhs: lhs, rhs: rhs, tracked: tracked, root: root, path: path,
+                storesClosure: rhsIsClosureCapturingTracked)
         case .local, .unknown:
             break
+        }
+    }
+
+    /// An assignment into `root.path`, where `root` is declared outside the with-block.
+    private func handleOuterMemberAssignment(
+        lhs: ExprSyntax, rhs: ExprSyntax, tracked: Set<String>,
+        root: String, path: [String], storesClosure: Bool
+    ) {
+        guard storesClosure || isPointerExpression(rhs, tracked: tracked) else { return }
+        guard storedPointerOutlivesBlock(rhs: rhs, tracked: tracked, root: root, path: path) else { return }
+        if storesClosure {
+            emitStoredClosure(at: lhs)
+        } else {
+            emitAssignedToOuterMember(at: lhs, root: root)
         }
     }
 
@@ -532,37 +541,47 @@ final class PointerEscapeVisitor: SyntaxVisitor {
         var child = start
         var current = start.parent
         while let node = current {
-            if let list = node.as(CodeBlockItemListSyntax.self),
-               declaresBefore(root, in: list, child: child) {
-                return (Syntax(list), loops)
+            if scope(node, binds: root, above: child) {
+                return (node, loops)
             }
-            if let closure = node.as(ClosureExprSyntax.self),
-               extractClosureBoundNames(closure).contains(root) {
-                return (Syntax(closure), loops)
-            }
-            if let ifExpr = node.as(IfExprSyntax.self), conditionsBind(root, ifExpr.conditions) {
-                return (Syntax(ifExpr), loops)
-            }
-            if let whileStmt = node.as(WhileStmtSyntax.self) {
-                if conditionsBind(root, whileStmt.conditions) { return (Syntax(whileStmt), loops) }
+            if node.is(WhileStmtSyntax.self) || node.is(ForStmtSyntax.self) || node.is(RepeatStmtSyntax.self) {
                 loops.append(node)
             }
-            if let forStmt = node.as(ForStmtSyntax.self) {
-                if patternBinds(root, forStmt.pattern) { return (Syntax(forStmt), loops) }
-                loops.append(node)
-            }
-            if node.is(RepeatStmtSyntax.self) {
-                loops.append(node)
-            }
-            if node.is(FunctionDeclSyntax.self) || node.is(InitializerDeclSyntax.self)
-                || node.is(AccessorDeclSyntax.self) || node.is(DeinitializerDeclSyntax.self)
-                || node.is(SubscriptDeclSyntax.self) || node.is(MemberBlockSyntax.self) {
+            if Self.isFunctionBoundary(node) {
                 return nil
             }
             child = node
             current = node.parent
         }
         return nil
+    }
+
+    /// Whether `node` is a scope that declares `root` where `child` can see it: a statement
+    /// list declaring it before `child`, a closure parameter, or an `if`/`while`/`for` binding.
+    private func scope(_ node: Syntax, binds root: String, above child: Syntax) -> Bool {
+        if let list = node.as(CodeBlockItemListSyntax.self) {
+            return declaresBefore(root, in: list, child: child)
+        }
+        if let closure = node.as(ClosureExprSyntax.self) {
+            return extractClosureBoundNames(closure).contains(root)
+        }
+        if let ifExpr = node.as(IfExprSyntax.self) {
+            return conditionsBind(root, ifExpr.conditions)
+        }
+        if let whileStmt = node.as(WhileStmtSyntax.self) {
+            return conditionsBind(root, whileStmt.conditions)
+        }
+        if let forStmt = node.as(ForStmtSyntax.self) {
+            return patternBinds(root, forStmt.pattern)
+        }
+        return false
+    }
+
+    /// Whether `node` ends the search for a declaration: a function, accessor or type body.
+    private static func isFunctionBoundary(_ node: Syntax) -> Bool {
+        node.is(FunctionDeclSyntax.self) || node.is(InitializerDeclSyntax.self)
+            || node.is(AccessorDeclSyntax.self) || node.is(DeinitializerDeclSyntax.self)
+            || node.is(SubscriptDeclSyntax.self) || node.is(MemberBlockSyntax.self)
     }
 
     private func declaresBefore(_ root: String, in list: CodeBlockItemListSyntax, child: Syntax) -> Bool {
@@ -636,6 +655,30 @@ final class PointerEscapeVisitor: SyntaxVisitor {
 
     // MARK: Function-call rules
 
+    /// Records the compliance note for a call the configuration allows.
+    private func recordAllowlistedCall(_ call: FunctionCallExprSyntax) {
+        let functionName = allowlistedFunctionName(call) ?? "unknown"
+        complianceRecords.append(ComplianceRecord(
+            ruleId: "pointer-escape",
+            annotation: "Allowed by configuration: \(functionName)",
+            filePath: fileName,
+            lineNumber: line(of: call)
+        ))
+    }
+
+    /// Whether `call` is `outer.append(…)` or `outer.insert(…)` with a tracked pointer among
+    /// its arguments.
+    private func appendsTrackedPointerToOuterCollection(
+        _ call: FunctionCallExprSyntax, tracked: Set<String>
+    ) -> Bool {
+        guard let member = call.calledExpression.as(MemberAccessExprSyntax.self),
+              let receiver = member.base,
+              receiver.is(DeclReferenceExprSyntax.self) else { return false }
+        let methodName = member.declName.baseName.text
+        guard methodName == "append" || methodName == "insert" else { return false }
+        return call.arguments.contains(where: { expressionContainsTrackedPointer($0.expression, tracked: tracked) })
+    }
+
     private func handleFunctionCall(_ call: FunctionCallExprSyntax, tracked: inout Set<String>, locals: inout Set<String>) {
         // Nested with-block? Recurse.
         if isWithUnsafeCall(call), let closure = call.trailingClosure {
@@ -645,13 +688,7 @@ final class PointerEscapeVisitor: SyntaxVisitor {
 
         // Allowlisted function — fully suppress checks.
         if isAllowlistedCall(call) {
-            let functionName = allowlistedFunctionName(call) ?? "unknown"
-            complianceRecords.append(ComplianceRecord(
-                ruleId: "pointer-escape",
-                annotation: "Allowed by configuration: \(functionName)",
-                filePath: fileName,
-                lineNumber: line(of: call)
-            ))
+            recordAllowlistedCall(call)
             return
         }
 
@@ -659,26 +696,13 @@ final class PointerEscapeVisitor: SyntaxVisitor {
         let calledMemberName: String? = call.calledExpression.as(MemberAccessExprSyntax.self)?.declName.baseName.text
 
         // Detect collection mutation: outer.append(ptr), outer.insert(ptr, at: 0)
-        if let member = call.calledExpression.as(MemberAccessExprSyntax.self),
-           let receiver = member.base,
-           receiver.is(DeclReferenceExprSyntax.self) {
-            let methodName = member.declName.baseName.text
-            if methodName == "append" || methodName == "insert" {
-                if call.arguments.contains(where: { expressionContainsTrackedPointer($0.expression, tracked: tracked) }) {
-                    emitAppendedToOuterCollection(at: call)
-                    return
-                }
-            }
+        if appendsTrackedPointerToOuterCollection(call, tracked: tracked) {
+            emitAppendedToOuterCollection(at: call)
+            return
         }
 
         // Inout pattern: call has both an inout-bound ampersand AND a tracked pointer.
-        let hasInoutOuter = call.arguments.contains { arg in
-            if let inout_ = arg.expression.as(InOutExprSyntax.self) {
-                _ = inout_
-                return true
-            }
-            return false
-        }
+        let hasInoutOuter = call.arguments.contains { $0.expression.is(InOutExprSyntax.self) }
         let hasTrackedArg = call.arguments.contains { expressionContainsTrackedPointer($0.expression, tracked: tracked) }
         if hasInoutOuter && hasTrackedArg {
             emitPassedAsInout(at: call)
@@ -686,10 +710,9 @@ final class PointerEscapeVisitor: SyntaxVisitor {
         }
 
         // Escaping closure capture (warning tier)
-        if isEscapingClosureCallSite(call), let closure = call.trailingClosure {
-            if closureCapturesAnyTrackedName(closure, tracked: tracked) {
-                emitCapturedByEscapingClosure(at: call)
-            }
+        if isEscapingClosureCallSite(call), let closure = call.trailingClosure,
+           closureCapturesAnyTrackedName(closure, tracked: tracked) {
+            emitCapturedByEscapingClosure(at: call)
         }
 
         // Fallback: any non-allowlisted function call that receives a tracked
@@ -969,23 +992,17 @@ func isWithUnsafeCall(_ call: FunctionCallExprSyntax) -> Bool {
 /// Extracts the bound parameter names of a closure. `_` parameters are
 /// excluded. If the closure has no signature, returns the implicit `$0`.
 func extractClosureBoundNames(_ closure: ClosureExprSyntax) -> Set<String> {
-    if let signature = closure.signature, let paramClause = signature.parameterClause {
-        var names: Set<String> = []
-        switch paramClause {
-        case .simpleInput(let list):
-            for param in list {
-                let name = param.name.text
-                if name != "_" { names.insert(name) }
-            }
-        case .parameterClause(let clause):
-            for param in clause.parameters {
-                let firstName = param.firstName.text
-                if firstName != "_" { names.insert(firstName) }
-            }
-        }
-        return names
+    guard let signature = closure.signature, let paramClause = signature.parameterClause else {
+        return ["$0"]
     }
-    return ["$0"]
+    let written: [String]
+    switch paramClause {
+    case .simpleInput(let list):
+        written = list.map { $0.name.text }
+    case .parameterClause(let clause):
+        written = clause.parameters.map { $0.firstName.text }
+    }
+    return Set(written.filter { $0 != "_" })
 }
 
 /// Strips the markers that wrap an expression without changing what it evaluates to.

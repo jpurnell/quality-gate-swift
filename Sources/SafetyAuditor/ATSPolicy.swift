@@ -70,26 +70,27 @@ enum ATSPolicy {
               let ats = root["NSAppTransportSecurity"] as? [String: Any] else { return ([], []) }
 
         let locator = KeyLocator(data: data)
-        var diagnostics: [Diagnostic] = []
+        var diagnostics = arbitraryLoadsFindings(ats, path: path, locator: locator)
         var overrides: [DiagnosticOverride] = []
 
+        let domains = ats["NSExceptionDomains"] as? [String: Any] ?? [:]
+        for (domain, value) in domains.sorted(by: { $0.key < $1.key }) {
+            guard let settings = value as? [String: Any] else { continue }
+            let found = domainFindings(
+                domain, settings: settings, path: path, locator: locator, configuration: configuration)
+            diagnostics += found.diagnostics
+            overrides += found.overrides
+        }
+        return (diagnostics, overrides)
+    }
+
+    /// Findings for `NSAllowsArbitraryLoads` and its web-content and media variants.
+    private static func arbitraryLoadsFindings(
+        _ ats: [String: Any], path: String, locator: KeyLocator
+    ) -> [Diagnostic] {
+        var diagnostics: [Diagnostic] = []
         if ats["NSAllowsArbitraryLoads"] as? Bool == true {
-            let overriding = overridingKeys.filter { ats[$0] != nil }
-            if overriding.isEmpty {
-                diagnostics.append(finding(
-                    .error, path: path, line: locator.line(of: "NSAllowsArbitraryLoads"),
-                    "NSAllowsArbitraryLoads is true: App Transport Security is disabled for every "
-                        + "connection the app makes, so cleartext HTTP is permitted anywhere.",
-                    fix: "Remove the key, and add an NSExceptionDomains entry for each host that "
-                        + "genuinely cannot serve HTTPS."))
-            } else {
-                diagnostics.append(finding(
-                    .warning, path: path, line: locator.line(of: "NSAllowsArbitraryLoads"),
-                    "NSAllowsArbitraryLoads is true. It is ignored on iOS 10 and macOS 10.12 and later "
-                        + "because \(overriding.joined(separator: ", ")) is present, and honoured on "
-                        + "anything older or once that key is removed.",
-                    fix: "Remove NSAllowsArbitraryLoads."))
-            }
+            diagnostics.append(arbitraryLoadsFinding(ats, path: path, locator: locator))
         }
 
         for key in ["NSAllowsArbitraryLoadsInWebContent", "NSAllowsArbitraryLoadsForMedia"]
@@ -100,33 +101,63 @@ enum ATSPolicy {
                     + (key.hasSuffix("WebContent") ? "web views." : "AV Foundation media loads."),
                 fix: "Remove the key unless the app must display arbitrary third-party content."))
         }
+        return diagnostics
+    }
 
-        let domains = ats["NSExceptionDomains"] as? [String: Any] ?? [:]
-        for (domain, value) in domains.sorted(by: { $0.key < $1.key }) {
-            guard let settings = value as? [String: Any] else { continue }
-            if settings["NSExceptionAllowsInsecureHTTPLoads"] as? Bool == true {
-                let line = locator.line(of: "NSExceptionAllowsInsecureHTTPLoads", after: domain)
-                if configuration.atsAllowedInsecureDomains.contains(domain) {
-                    overrides.append(.configuration(
-                        form: "security.atsAllowedInsecureDomains", ruleId: ruleId, filePath: path,
-                        findingLine: line,
-                        entry: "\(domain) is listed in security.atsAllowedInsecureDomains"))
-                } else {
-                    diagnostics.append(finding(
-                        .warning, path: path, line: line,
-                        "Cleartext HTTP is allowed to \(domain) by NSExceptionAllowsInsecureHTTPLoads.",
-                        fix: "Serve \(domain) over HTTPS, or list it in security.atsAllowedInsecureDomains "
-                            + "with the reason recorded beside it."))
-                }
-            }
-            if let version = settings["NSExceptionMinimumTLSVersion"] as? String,
-               weakMinimumVersions.contains(version) {
+    /// The finding for `NSAllowsArbitraryLoads` set to true: an error, or a warning when a key
+    /// that makes the OS ignore it is present.
+    private static func arbitraryLoadsFinding(
+        _ ats: [String: Any], path: String, locator: KeyLocator
+    ) -> Diagnostic {
+        let overriding = overridingKeys.filter { ats[$0] != nil }
+        if overriding.isEmpty {
+            return finding(
+                .error, path: path, line: locator.line(of: "NSAllowsArbitraryLoads"),
+                "NSAllowsArbitraryLoads is true: App Transport Security is disabled for every "
+                    + "connection the app makes, so cleartext HTTP is permitted anywhere.",
+                fix: "Remove the key, and add an NSExceptionDomains entry for each host that "
+                    + "genuinely cannot serve HTTPS.")
+        }
+        return finding(
+            .warning, path: path, line: locator.line(of: "NSAllowsArbitraryLoads"),
+            "NSAllowsArbitraryLoads is true. It is ignored on iOS 10 and macOS 10.12 and later "
+                + "because \(overriding.joined(separator: ", ")) is present, and honoured on "
+                + "anything older or once that key is removed.",
+            fix: "Remove NSAllowsArbitraryLoads.")
+    }
+
+    /// Findings and allowances for one `NSExceptionDomains` entry.
+    private static func domainFindings(
+        _ domain: String,
+        settings: [String: Any],
+        path: String,
+        locator: KeyLocator,
+        configuration: SecurityAuditorConfig
+    ) -> (diagnostics: [Diagnostic], overrides: [DiagnosticOverride]) {
+        var diagnostics: [Diagnostic] = []
+        var overrides: [DiagnosticOverride] = []
+        if settings["NSExceptionAllowsInsecureHTTPLoads"] as? Bool == true {
+            let line = locator.line(of: "NSExceptionAllowsInsecureHTTPLoads", after: domain)
+            if configuration.atsAllowedInsecureDomains.contains(domain) {
+                overrides.append(.configuration(
+                    form: "security.atsAllowedInsecureDomains", ruleId: ruleId, filePath: path,
+                    findingLine: line,
+                    entry: "\(domain) is listed in security.atsAllowedInsecureDomains"))
+            } else {
                 diagnostics.append(finding(
-                    .warning, path: path,
-                    line: locator.line(of: "NSExceptionMinimumTLSVersion", after: domain),
-                    "NSExceptionMinimumTLSVersion for \(domain) is \(version), below the TLSv1.2 default.",
-                    fix: "Remove the key, or raise it to TLSv1.2."))
+                    .warning, path: path, line: line,
+                    "Cleartext HTTP is allowed to \(domain) by NSExceptionAllowsInsecureHTTPLoads.",
+                    fix: "Serve \(domain) over HTTPS, or list it in security.atsAllowedInsecureDomains "
+                        + "with the reason recorded beside it."))
             }
+        }
+        if let version = settings["NSExceptionMinimumTLSVersion"] as? String,
+           weakMinimumVersions.contains(version) {
+            diagnostics.append(finding(
+                .warning, path: path,
+                line: locator.line(of: "NSExceptionMinimumTLSVersion", after: domain),
+                "NSExceptionMinimumTLSVersion for \(domain) is \(version), below the TLSv1.2 default.",
+                fix: "Remove the key, or raise it to TLSv1.2."))
         }
         return (diagnostics, overrides)
     }

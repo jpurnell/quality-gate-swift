@@ -105,22 +105,28 @@ final class ProcessSafetyVisitor: SyntaxVisitor {
         var worklist: [Syntax] = [node]
         while let current = worklist.popLast() {
             for child in current.children(viewMode: .sourceAccurate) {
-                if let funcCall = child.as(FunctionCallExprSyntax.self) {
-                    if let memberAccess = funcCall.calledExpression.as(MemberAccessExprSyntax.self) {
-                        let methodName = memberAccess.declName.baseName.text
-
-                        if methodName == "waitUntilExit" {
-                            let varName = extractBaseName(from: memberAccess.base)
-                            waitCalls.append((varName: varName, node: funcCall))
-                        } else if methodName == "readDataToEndOfFile" {
-                            let varName = extractBaseName(from: memberAccess.base)
-                            readCalls.append((varName: varName, node: funcCall))
-                        }
-                    }
-                }
-
+                recordProcessCall(child, waitCalls: &waitCalls, readCalls: &readCalls)
                 worklist.append(child)
             }
+        }
+    }
+
+    /// Records `node` if it is a `waitUntilExit()` or `readDataToEndOfFile()` call.
+    private func recordProcessCall(
+        _ node: Syntax,
+        waitCalls: inout [(varName: String, node: SyntaxProtocol)],
+        readCalls: inout [(varName: String, node: SyntaxProtocol)]
+    ) {
+        guard let funcCall = node.as(FunctionCallExprSyntax.self),
+              let memberAccess = funcCall.calledExpression.as(MemberAccessExprSyntax.self) else { return }
+        let methodName = memberAccess.declName.baseName.text
+
+        if methodName == "waitUntilExit" {
+            let varName = extractBaseName(from: memberAccess.base)
+            waitCalls.append((varName: varName, node: funcCall))
+        } else if methodName == "readDataToEndOfFile" {
+            let varName = extractBaseName(from: memberAccess.base)
+            readCalls.append((varName: varName, node: funcCall))
         }
     }
 

@@ -63,36 +63,14 @@ public enum ScrubVerifier {
                 + "\(missingTags.count) tags lost (\(report.refsDropped) reported), \(extra.count) unexpected"))
 
         // Commit counts differ only by commits that became empty.
-        let before = count(original)
-        let after = count(result)
-        checks.append(.init(
-            name: "commits", passed: before != nil && after != nil && (before ?? 0) - (after ?? 0) == report.commitsPruned,
-            detail: "\(before.map(String.init) ?? "?") before, \(after.map(String.init) ?? "?") after, \(report.commitsPruned) reported pruned"))
+        checks.append(commitsCheck(original: original, result: result, report: report))
 
         // The tree at every ref is the original's minus exactly what the plan removes.
-        var compared = 0
-        var wrong = 0
-        var unreadable = 0
-        var rewritten: [String: String] = [:]   // an original blob's id to the id it must have in the result
-        for (name, _) in originalRefs where resultRefs[name] != nil {
-            guard let expected = tree(original, name), let actual = tree(result, name) else {
-                unreadable += 1
-                continue
-            }
-            compared += 1
-            if !matches(expected: expected, actual: actual, original: original, result: result, plan: plan, memo: &rewritten) { wrong += 1 }
-        }
-        checks.append(.init(
-            name: "trees", passed: wrong == 0 && unreadable == 0,
-            detail: "\(compared) refs compared, \(wrong) differ from the original minus the plan, \(unreadable) unreadable"))
+        checks.append(treesCheck(
+            original: original, result: result, originalRefs: originalRefs, resultRefs: resultRefs, plan: plan))
 
         // Nothing the plan drops appears in any commit of the result.
-        if let names = result.git(["-c", "core.quotePath=false", "log", "--branches", "--tags", "-m", "--name-only", "--format="]) {
-            let leaked = names.split(whereSeparator: \.isNewline).filter { plan.shouldDrop(Array($0.utf8)) }.count
-            checks.append(.init(name: "dropped paths", passed: leaked == 0, detail: "\(leaked) changes to a dropped path remain in the result's history"))
-        } else {
-            checks.append(.init(name: "dropped paths", passed: false, detail: "git could not read the result's history"))
-        }
+        checks.append(droppedPathsCheck(result: result, plan: plan))
         return ScrubVerification(checks: checks)
     }
 
@@ -162,6 +140,45 @@ public enum ScrubVerifier {
     // MARK: git
 
     /// Branch and tag names to the commit they point at.
+    private static func commitsCheck(
+        original: GitRepository, result: GitRepository, report: ScrubReport
+    ) -> ScrubVerification.Check {
+        let before = count(original)
+        let after = count(result)
+        return .init(
+            name: "commits", passed: before != nil && after != nil && (before ?? 0) - (after ?? 0) == report.commitsPruned,
+            detail: "\(before.map(String.init) ?? "?") before, \(after.map(String.init) ?? "?") after, \(report.commitsPruned) reported pruned")
+    }
+
+    private static func treesCheck(
+        original: GitRepository, result: GitRepository, originalRefs: [String: String], resultRefs: [String: String],
+        plan: ScrubPlan
+    ) -> ScrubVerification.Check {
+        var compared = 0
+        var wrong = 0
+        var unreadable = 0
+        var rewritten: [String: String] = [:]   // an original blob's id to the id it must have in the result
+        for (name, _) in originalRefs where resultRefs[name] != nil {
+            guard let expected = tree(original, name), let actual = tree(result, name) else {
+                unreadable += 1
+                continue
+            }
+            compared += 1
+            if !matches(expected: expected, actual: actual, original: original, result: result, plan: plan, memo: &rewritten) { wrong += 1 }
+        }
+        return .init(
+            name: "trees", passed: wrong == 0 && unreadable == 0,
+            detail: "\(compared) refs compared, \(wrong) differ from the original minus the plan, \(unreadable) unreadable")
+    }
+
+    private static func droppedPathsCheck(result: GitRepository, plan: ScrubPlan) -> ScrubVerification.Check {
+        guard let names = result.git(["-c", "core.quotePath=false", "log", "--branches", "--tags", "-m", "--name-only", "--format="]) else {
+            return .init(name: "dropped paths", passed: false, detail: "git could not read the result's history")
+        }
+        let leaked = names.split(whereSeparator: \.isNewline).filter { plan.shouldDrop(Array($0.utf8)) }.count
+        return .init(name: "dropped paths", passed: leaked == 0, detail: "\(leaked) changes to a dropped path remain in the result's history")
+    }
+
     private static func refs(_ repository: GitRepository) -> [String: String]? {
         guard let listing = repository.git(["for-each-ref", "--format=%(refname)", "refs/heads", "refs/tags"]) else { return nil }
         var out: [String: String] = [:]

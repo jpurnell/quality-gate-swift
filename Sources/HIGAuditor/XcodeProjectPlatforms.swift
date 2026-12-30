@@ -118,18 +118,25 @@ struct XcodeProjectPlatforms: Sendable {
                 let platforms = targetPlatforms(object)
                 let sourcesPhases = sourcesPhaseIds(of: object)
 
-                for phaseId in sourcesPhases {
-                    for buildFileId in objects[phaseId]?["files"] as? [String] ?? [] {
-                        guard let fileRef = objects[buildFileId]?["fileRef"] as? String,
-                              let path = project.absolutePath(of: fileRef) else { continue }
-                        out.append(Membership(path: path, isDirectory: false, excluded: [], platforms: platforms))
-                    }
-                }
+                out += fileMemberships(inPhases: sourcesPhases, platforms: platforms)
 
                 for groupId in object["fileSystemSynchronizedGroups"] as? [String] ?? [] {
                     guard let path = project.absolutePath(of: groupId) else { continue }
                     let excluded = exceptions(in: groupId, targetId: targetId, sourcesPhases: sourcesPhases)
                     out.append(Membership(path: path, isDirectory: true, excluded: excluded, platforms: platforms))
+                }
+            }
+            return out
+        }
+
+        /// One membership per file a target's Sources build phases compile.
+        private func fileMemberships(inPhases sourcesPhases: [String], platforms: HIGPlatform?) -> [Membership] {
+            var out: [Membership] = []
+            for phaseId in sourcesPhases {
+                for buildFileId in objects[phaseId]?["files"] as? [String] ?? [] {
+                    guard let fileRef = objects[buildFileId]?["fileRef"] as? String,
+                          let path = project.absolutePath(of: fileRef) else { continue }
+                    out.append(Membership(path: path, isDirectory: false, excluded: [], platforms: platforms))
                 }
             }
             return out

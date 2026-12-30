@@ -123,31 +123,12 @@ public struct UnreachableCodeAuditor: QualityChecker, Sendable {
         let swiftFiles = SourceWalker.swiftFiles(
             under: kind.rootURL,
             excludePatterns: effectiveExcludes)
-        for file in swiftFiles {
-            let src: String
-            do {
-                src = try String(contentsOfFile: file, encoding: .utf8)
-            } catch {
-                Self.logger.warning("Skipping unreadable source file \(file, privacy: .public): \(error.localizedDescription, privacy: .public)")
-                continue
-            }
-            diagnostics.append(contentsOf: analyze(source: src, fileName: file))
-        }
+        diagnostics.append(contentsOf: syntacticDiagnostics(files: swiftFiles))
 
         // Cross-module pass.
         do {
-            var located: StoreLocator.LocatedStore?
-            located = try StoreLocator.locate(projectKind: kind, excludePatterns: effectiveExcludes, traits: configuration.traits)
-
-            // v5: optional auto-build for Xcode projects/workspaces.
-            if (located == nil || located?.isStale == true)
-                && configuration.unreachableAutoBuildXcode {
-                if case .xcode = kind {
-                    located = try Self.runXcodebuildAndRelocate(kind: kind, configuration: configuration)
-                } else if case .xcworkspace = kind {
-                    located = try Self.runXcodebuildAndRelocate(kind: kind, configuration: configuration)
-                }
-            }
+            let located = try Self.locateStore(
+                kind: kind, configuration: configuration, excludePatterns: effectiveExcludes)
 
             guard let storeInfo = located else {
                 diagnostics.append(Diagnostic(
@@ -171,13 +152,7 @@ public struct UnreachableCodeAuditor: QualityChecker, Sendable {
             // Asked only of a SwiftPM package: a `Tests/` tree is that layout's convention, and
             // an Xcode project's test files are wherever its scheme says they are. Answering
             // `false` for a layout this cannot read would refuse a run for a gap it invented.
-            let testUnits: Bool?
-            if case .swiftPM(let pkgRoot) = kind {
-                testUnits = IndexTestCoverage.includesTestUnits(
-                    store: located2.url, packageRoot: pkgRoot)
-            } else {
-                testUnits = nil
-            }
+            let testUnits = Self.includesTestUnits(kind: kind, store: located2.url)
             let provenance = Self.indexProvenance(located: located2, includesTestUnits: testUnits)
             guard provenance.shouldRun else {
                 diagnostics.append(contentsOf: provenance.diagnostics)
@@ -201,18 +176,7 @@ public struct UnreachableCodeAuditor: QualityChecker, Sendable {
                 located: located2, census: session.unitCensus, projectSources: swiftFiles)
             diagnostics.append(contentsOf: examined.diagnostics)
             guard examined.shouldRun else { throw SkipMarker.skipped }
-            let targetTypeByModule: [String: String]
-            switch kind {
-            case .swiftPM(let pkgRoot):
-                do {
-                    targetTypeByModule = try Self.describeTargetTypes(packageRoot: pkgRoot)
-                } catch {
-                    Self.logger.warning("SPM describe failed, falling back to empty type map: \(error.localizedDescription, privacy: .public)")
-                    targetTypeByModule = [:]
-                }
-            case .xcode, .xcworkspace, .plain:
-                targetTypeByModule = [:]   // synthesized via heuristic
-            }
+            let targetTypeByModule = Self.targetTypeByModule(kind: kind)
             let inputs = IndexStorePass.Inputs(
                 rootURL: kind.rootURL,
                 excludePatterns: effectiveExcludes,
@@ -627,5 +591,59 @@ private final class UnreachableVisitor: SyntaxVisitor {
             ))
         }
         return out
+    }
+}
+
+// MARK: - audit(at:configuration:) phases
+
+extension UnreachableCodeAuditor {
+    /// The syntactic pass over every source file; unreadable files are logged and skipped.
+    private func syntacticDiagnostics(files: [String]) -> [Diagnostic] {
+        var diagnostics: [Diagnostic] = []
+        for file in files {
+            let src: String
+            do {
+                src = try String(contentsOfFile: file, encoding: .utf8)
+            } catch {
+                Self.logger.warning("Skipping unreadable source file \(file, privacy: .public): \(error.localizedDescription, privacy: .public)")
+                continue
+            }
+            diagnostics.append(contentsOf: analyze(source: src, fileName: file))
+        }
+        return diagnostics
+    }
+
+    /// Locates the index store, building an Xcode project or workspace first when it is
+    /// missing or stale and the configuration allows it (v5).
+    private static func locateStore(
+        kind: ProjectKind, configuration: Configuration, excludePatterns: [String]
+    ) throws -> StoreLocator.LocatedStore? {
+        let located = try StoreLocator.locate(
+            projectKind: kind, excludePatterns: excludePatterns, traits: configuration.traits)
+        guard (located == nil || located?.isStale == true)
+                && configuration.unreachableAutoBuildXcode else { return located }
+        switch kind {
+        case .xcode, .xcworkspace:
+            return try runXcodebuildAndRelocate(kind: kind, configuration: configuration)
+        case .swiftPM, .plain:
+            return located
+        }
+    }
+
+    /// Whether the store holds the package's test units, asked only of a SwiftPM package.
+    private static func includesTestUnits(kind: ProjectKind, store: URL) -> Bool? {
+        guard case .swiftPM(let pkgRoot) = kind else { return nil }
+        return IndexTestCoverage.includesTestUnits(store: store, packageRoot: pkgRoot)
+    }
+
+    /// Module name → target type; empty (synthesized via heuristic) outside SwiftPM.
+    private static func targetTypeByModule(kind: ProjectKind) -> [String: String] {
+        guard case .swiftPM(let pkgRoot) = kind else { return [:] }
+        do {
+            return try describeTargetTypes(packageRoot: pkgRoot)
+        } catch {
+            logger.warning("SPM describe failed, falling back to empty type map: \(error.localizedDescription, privacy: .public)")
+            return [:]
+        }
     }
 }

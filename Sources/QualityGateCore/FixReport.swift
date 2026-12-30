@@ -35,14 +35,30 @@ public enum FixReport {
         _ result: FixResult, given diagnostics: [Diagnostic],
         changed: String, declined: String, declinedSuffix: String
     ) -> [String] {
-        var lines: [String] = []
-        for modification in result.modifications {
-            let backup = modification.backupPath.map { " (backup: \($0))" } ?? ""
-            let count = modification.linesChanged == 1 ? "1 line" : "\(modification.linesChanged) lines"
-            lines.append("  \(changed) \(modification.filePath) — \(modification.description), \(count)\(backup)")
-        }
+        var lines = result.modifications.map { modificationLine($0, changed: changed) }
 
         let explanations = result.unfixed.filter { !diagnostics.contains($0) }
+        lines += declinedLines(explanations, declined: declined, declinedSuffix: declinedSuffix)
+
+        let untouched = result.unfixed.count - explanations.count
+        if untouched > 0 {
+            let noun = untouched == 1 ? "finding is" : "findings are"
+            lines.append("  ℹ  \(untouched) other \(noun) not auto-fixable; see the report below")
+        }
+        return lines
+    }
+
+    /// One line for a changed file.
+    private static func modificationLine(_ modification: FileModification, changed: String) -> String {
+        let backup = modification.backupPath.map { " (backup: \($0))" } ?? ""
+        let count = modification.linesChanged == 1 ? "1 line" : "\(modification.linesChanged) lines"
+        return "  \(changed) \(modification.filePath) — \(modification.description), \(count)\(backup)"
+    }
+
+    /// Each file the fixer left alone, in first-seen order, with its reasons under it.
+    private static func declinedLines(
+        _ explanations: [Diagnostic], declined: String, declinedSuffix: String
+    ) -> [String] {
         var order: [String] = []
         var byFile: [String: [Diagnostic]] = [:]
         for explanation in explanations {
@@ -50,6 +66,7 @@ public enum FixReport {
             if byFile[file] == nil { order.append(file) }
             byFile[file, default: []].append(explanation)
         }
+        var lines: [String] = []
         for file in order {
             let name = file.isEmpty ? "(no file)" : file
             let suffix = declinedSuffix.isEmpty ? ":" : " — \(declinedSuffix)"
@@ -58,12 +75,6 @@ public enum FixReport {
                 let line = explanation.lineNumber.map { "line \($0): " } ?? ""
                 lines.append("      \(line)\(explanation.message)")
             }
-        }
-
-        let untouched = result.unfixed.count - explanations.count
-        if untouched > 0 {
-            let noun = untouched == 1 ? "finding is" : "findings are"
-            lines.append("  ℹ  \(untouched) other \(noun) not auto-fixable; see the report below")
         }
         return lines
     }

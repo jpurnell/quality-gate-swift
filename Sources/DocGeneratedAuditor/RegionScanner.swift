@@ -171,16 +171,10 @@ public enum RegionScanner {
     /// - Returns: The regions found, in document order, and every defect encountered.
     public static func scan(_ content: String) -> RegionScan {
         let lines = content.lines
-        var regions: [GeneratedRegion] = []
-        var defects: [RegionDefect] = []
-        var seenIDs: [String: Int] = [:]
-
+        var state = ScanState()
         var fence: FenceState?
-        var open: (id: String, line: Int, bodyStart: Int)?
 
         for (index, line) in lines.enumerated() {
-            let number = index + 1
-
             if let current = fence {
                 if current.closes(line) { fence = nil }
                 continue
@@ -191,46 +185,70 @@ public enum RegionScanner {
             }
 
             if let id = match(openingRegex, in: line) {
-                if let outer = open {
-                    defects.append(RegionDefect(
-                        kind: .overlapping, id: id, line: number, relatedLine: outer.line))
-                    continue
-                }
-                if let first = seenIDs[id] {
-                    defects.append(RegionDefect(
-                        kind: .duplicateID, id: id, line: number, relatedLine: first))
-                    continue
-                }
-                seenIDs[id] = number
-                open = (id: id, line: number, bodyStart: index + 1)
+                state.open(id, atIndex: index)
                 continue
             }
 
             if let id = match(closingRegex, in: line) {
-                guard let current = open else {
-                    defects.append(RegionDefect(kind: .unopened, id: id, line: number))
-                    continue
-                }
-                guard current.id == id else {
-                    defects.append(RegionDefect(
-                        kind: .mismatchedClose, id: id, line: number, relatedLine: current.line))
-                    continue
-                }
-                let body = current.bodyStart < index
-                    ? lines[current.bodyStart..<index].joined(separator: "\n")
-                    : ""
-                regions.append(GeneratedRegion(
-                    id: id, openingLine: current.line, closingLine: number, body: body))
-                open = nil
+                state.close(id, atIndex: index, lines: lines)
             }
         }
 
-        if let dangling = open {
-            defects.append(RegionDefect(
-                kind: .unterminated, id: dangling.id, line: dangling.line))
+        state.finish()
+        return RegionScan(regions: state.regions, defects: state.defects.sorted { $0.line < $1.line })
+    }
+
+    /// The regions and defects found so far, and the region currently open.
+    private struct ScanState {
+        var regions: [GeneratedRegion] = []
+        var defects: [RegionDefect] = []
+        private var seenIDs: [String: Int] = [:]
+        private var current: (id: String, line: Int, bodyStart: Int)?
+
+        /// An opening delimiter for `id` on the line at `index`.
+        mutating func open(_ id: String, atIndex index: Int) {
+            let number = index + 1
+            if let outer = current {
+                defects.append(RegionDefect(
+                    kind: .overlapping, id: id, line: number, relatedLine: outer.line))
+                return
+            }
+            if let first = seenIDs[id] {
+                defects.append(RegionDefect(
+                    kind: .duplicateID, id: id, line: number, relatedLine: first))
+                return
+            }
+            seenIDs[id] = number
+            current = (id: id, line: number, bodyStart: index + 1)
         }
 
-        return RegionScan(regions: regions, defects: defects.sorted { $0.line < $1.line })
+        /// A closing delimiter for `id` on the line at `index`.
+        mutating func close(_ id: String, atIndex index: Int, lines: [String]) {
+            let number = index + 1
+            guard let open = current else {
+                defects.append(RegionDefect(kind: .unopened, id: id, line: number))
+                return
+            }
+            guard open.id == id else {
+                defects.append(RegionDefect(
+                    kind: .mismatchedClose, id: id, line: number, relatedLine: open.line))
+                return
+            }
+            let body = open.bodyStart < index
+                ? lines[open.bodyStart..<index].joined(separator: "\n")
+                : ""
+            regions.append(GeneratedRegion(
+                id: id, openingLine: open.line, closingLine: number, body: body))
+            current = nil
+        }
+
+        /// The end of the document: a region still open is unterminated.
+        mutating func finish() {
+            if let dangling = current {
+                defects.append(RegionDefect(
+                    kind: .unterminated, id: dangling.id, line: dangling.line))
+            }
+        }
     }
 
     private static func match(_ regex: NSRegularExpression?, in line: String) -> String? {

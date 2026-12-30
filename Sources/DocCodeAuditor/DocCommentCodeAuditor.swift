@@ -215,6 +215,31 @@ public struct DocCommentCodeAuditor: QualityChecker, Sendable {
             configuration: configuration)
     }
 
+    /// Notes for a module whose language mode could not be determined, or whose
+    /// `swiftSettings` were not all translated into compiler flags.
+    private static func languageModeNotes(module: String, mode: LanguageMode) -> [Diagnostic] {
+        var notes: [Diagnostic] = []
+        if !mode.isDetermined {
+            notes.append(
+                Diagnostic(
+                    severity: .note,
+                    message: "\(module): \(mode.explanation)",
+                    ruleId: "doc-comment-code.language-mode"))
+        }
+        if !mode.unrecognisedSettings.isEmpty {
+            notes.append(
+                Diagnostic(
+                    severity: .note,
+                    message: """
+                        \(module): these swiftSettings were not translated into compiler \
+                        flags, so documentation is checked under slightly different rules \
+                        than the build: \(mode.unrecognisedSettings.joined(separator: ", ")).
+                        """,
+                    ruleId: "doc-comment-code.language-mode"))
+        }
+        return notes
+    }
+
     /// Runs the check against a given project root.
     ///
     /// - Parameters:
@@ -304,24 +329,7 @@ public struct DocCommentCodeAuditor: QualityChecker, Sendable {
             }
 
             let mode = ManifestLanguageMode.read(projectRoot: projectRoot, target: module)
-            if !mode.isDetermined {
-                diagnostics.append(
-                    Diagnostic(
-                        severity: .note,
-                        message: "\(module): \(mode.explanation)",
-                        ruleId: "doc-comment-code.language-mode"))
-            }
-            if !mode.unrecognisedSettings.isEmpty {
-                diagnostics.append(
-                    Diagnostic(
-                        severity: .note,
-                        message: """
-                            \(module): these swiftSettings were not translated into compiler \
-                            flags, so documentation is checked under slightly different rules \
-                            than the build: \(mode.unrecognisedSettings.joined(separator: ", ")).
-                            """,
-                        ruleId: "doc-comment-code.language-mode"))
-            }
+            diagnostics += Self.languageModeNotes(module: module, mode: mode)
 
             var options = DocCodeAuditOptions()
             options.moduleSearchPath = searchPath

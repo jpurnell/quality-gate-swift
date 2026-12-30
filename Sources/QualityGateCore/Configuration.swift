@@ -2688,15 +2688,15 @@ extension Configuration {
         }
 
         parallelWorkers = try container.decodeIfPresent(Int.self, forKey: .parallelWorkers)
-        excludePatterns = try container.decodeIfPresent([String].self, forKey: .excludePatterns) ?? []
-        vendorPaths = try container.decodeIfPresent([String].self, forKey: .vendorPaths) ?? []
-        safetyExemptions = try container.decodeIfPresent([String].self, forKey: .safetyExemptions) ?? ["// SAFETY:"]
-        trapPolicy = try container.decodeIfPresent(TrapPolicy.self, forKey: .trapPolicy) ?? .default
-        enabledCheckers = try container.decodeIfPresent([String].self, forKey: .enabledCheckers) ?? []
-        excludedCheckers = try container.decodeIfPresent([String].self, forKey: .excludedCheckers) ?? []
-        includedCheckers = try container.decodeIfPresent([String].self, forKey: .includedCheckers) ?? []
+        excludePatterns = try container.decodeIfPresent([String].self, forKey: .excludePatterns, default: [])
+        vendorPaths = try container.decodeIfPresent([String].self, forKey: .vendorPaths, default: [])
+        safetyExemptions = try container.decodeIfPresent([String].self, forKey: .safetyExemptions, default: ["// SAFETY:"])
+        trapPolicy = try container.decodeIfPresent(TrapPolicy.self, forKey: .trapPolicy, default: .default)
+        enabledCheckers = try container.decodeIfPresent([String].self, forKey: .enabledCheckers, default: [])
+        excludedCheckers = try container.decodeIfPresent([String].self, forKey: .excludedCheckers, default: [])
+        includedCheckers = try container.decodeIfPresent([String].self, forKey: .includedCheckers, default: [])
         buildConfiguration = try container.decodeIfPresent(String.self, forKey: .buildConfiguration)
-        traits = try container.decodeIfPresent([String].self, forKey: .traits) ?? []
+        traits = try container.decodeIfPresent([String].self, forKey: .traits, default: [])
         // Refused rather than passed on. SwiftPM reads the list as one comma-separated value,
         // so `"OAuth,CLIAuth"` would quietly become two traits and `""` a stray separator —
         // a build of something other than what the file says, which is the gap this key closes.
@@ -2708,60 +2708,70 @@ extension Configuration {
         testFilter = try container.decodeIfPresent(String.self, forKey: .testFilter)
         docTarget = try container.decodeIfPresent(String.self, forKey: .docTarget)
         docCoverageThreshold = try container.decodeIfPresent(Int.self, forKey: .docCoverageThreshold)
-        unreachableAutoBuildXcode = try container.decodeIfPresent(Bool.self, forKey: .unreachableAutoBuildXcode) ?? false
+        unreachableAutoBuildXcode = try container.decodeIfPresent(Bool.self, forKey: .unreachableAutoBuildXcode, default: false)
         xcodeScheme = try container.decodeIfPresent(String.self, forKey: .xcodeScheme)
         xcodeDestination = try container.decodeIfPresent(String.self, forKey: .xcodeDestination)
-        recursion = try container.decodeIfPresent(RecursionAuditorConfig.self, forKey: .recursion) ?? .default
-        concurrency = try container.decodeIfPresent(ConcurrencyAuditorConfig.self, forKey: .concurrency) ?? .default
-        pointerEscape = try container.decodeIfPresent(PointerEscapeAuditorConfig.self, forKey: .pointerEscape) ?? .default
-        security = try container.decodeIfPresent(SecurityAuditorConfig.self, forKey: .security) ?? .default
-        status = try container.decodeIfPresent(StatusAuditorConfig.self, forKey: .status) ?? .default
-        swiftVersion = try container.decodeIfPresent(SwiftVersionConfig.self, forKey: .swiftVersion) ?? .default
-        memoryBuilder = try container.decodeIfPresent(MemoryBuilderConfig.self, forKey: .memoryBuilder) ?? .default
-        logging = try container.decodeIfPresent(LoggingAuditorConfig.self, forKey: .logging) ?? .default
-        dependencyAudit = try container.decodeIfPresent(DependencyAuditorConfig.self, forKey: .dependencyAudit) ?? .default
-        submoduleAudit = try container.decodeIfPresent(SubmoduleAuditorConfig.self, forKey: .submoduleAudit) ?? .default
-        releaseReadiness = try container.decodeIfPresent(ReleaseReadinessAuditorConfig.self, forKey: .releaseReadiness) ?? .default
-        fpSafety = try container.decodeIfPresent(FloatingPointSafetyAuditorConfig.self, forKey: .fpSafety) ?? .default
-        stochasticDeterminism = try container.decodeIfPresent(StochasticDeterminismConfig.self, forKey: .stochasticDeterminism) ?? .default
-        temporalDeterminism = try container.decodeIfPresent(TemporalDeterminismConfig.self, forKey: .temporalDeterminism) ?? .default
-        flipDetector = try container.decodeIfPresent(FlipDetectorConfig.self, forKey: .flipDetector) ?? .default
-        stress = try container.decodeIfPresent(StressTestConfig.self, forKey: .stress) ?? .default
-        memoryLifecycle = try container.decodeIfPresent(MemoryLifecycleConfig.self, forKey: .memoryLifecycle) ?? .default
-        mcpReadiness = try container.decodeIfPresent(MCPReadinessConfig.self, forKey: .mcpReadiness) ?? .default
+        recursion = try container.decodeIfPresent(RecursionAuditorConfig.self, forKey: .recursion, default: .default)
+        concurrency = try container.decodeIfPresent(ConcurrencyAuditorConfig.self, forKey: .concurrency, default: .default)
+        pointerEscape = try container.decodeIfPresent(PointerEscapeAuditorConfig.self, forKey: .pointerEscape, default: .default)
+        security = try container.decodeIfPresent(SecurityAuditorConfig.self, forKey: .security, default: .default)
+        status = try container.decodeIfPresent(StatusAuditorConfig.self, forKey: .status, default: .default)
+        swiftVersion = try container.decodeIfPresent(SwiftVersionConfig.self, forKey: .swiftVersion, default: .default)
+        memoryBuilder = try container.decodeIfPresent(MemoryBuilderConfig.self, forKey: .memoryBuilder, default: .default)
+        logging = try container.decodeIfPresent(LoggingAuditorConfig.self, forKey: .logging, default: .default)
+        dependencyAudit = try container.decodeIfPresent(DependencyAuditorConfig.self, forKey: .dependencyAudit, default: .default)
+        submoduleAudit = try container.decodeIfPresent(SubmoduleAuditorConfig.self, forKey: .submoduleAudit, default: .default)
+        releaseReadiness = try container.decodeIfPresent(ReleaseReadinessAuditorConfig.self, forKey: .releaseReadiness, default: .default)
+        fpSafety = try container.decodeIfPresent(FloatingPointSafetyAuditorConfig.self, forKey: .fpSafety, default: .default)
+        stochasticDeterminism = try container.decodeIfPresent(StochasticDeterminismConfig.self, forKey: .stochasticDeterminism, default: .default)
+        temporalDeterminism = try container.decodeIfPresent(TemporalDeterminismConfig.self, forKey: .temporalDeterminism, default: .default)
+        flipDetector = try container.decodeIfPresent(FlipDetectorConfig.self, forKey: .flipDetector, default: .default)
+        stress = try container.decodeIfPresent(StressTestConfig.self, forKey: .stress, default: .default)
+        memoryLifecycle = try container.decodeIfPresent(MemoryLifecycleConfig.self, forKey: .memoryLifecycle, default: .default)
+        mcpReadiness = try container.decodeIfPresent(MCPReadinessConfig.self, forKey: .mcpReadiness, default: .default)
         // Coded, unlike `projectRoot`: this is something a `.quality-gate.yml` should set, and
         // it belongs in the cache salt because changing it changes verdicts.
-        boundedIO = try container.decodeIfPresent(BoundedIOConfig.self, forKey: .boundedIO) ?? .default
-        appIntentsReadiness = try container.decodeIfPresent(AppIntentsReadinessConfig.self, forKey: .appIntentsReadiness) ?? .default
-        build = try container.decodeIfPresent(BuildCheckerConfig.self, forKey: .build) ?? .default
-        xcodeBuild = try container.decodeIfPresent(XcodeBuildCheckerConfig.self, forKey: .xcodeBuild) ?? .default
-        budgets = try container.decodeIfPresent(CheckerBudgetsConfig.self, forKey: .budgets) ?? .default
-        soak = try container.decodeIfPresent(SoakConfig.self, forKey: .soak) ?? .default
-        clean = try container.decodeIfPresent(CleanConfig.self, forKey: .clean) ?? .default
-        disclosure = try container.decodeIfPresent(DisclosureConfig.self, forKey: .disclosure) ?? .default
-        consistency = try container.decodeIfPresent(ConsistencyCheckerConfig.self, forKey: .consistency) ?? .default
-        ijs = try container.decodeIfPresent(IJSConfig.self, forKey: .ijs) ?? .default
+        boundedIO = try container.decodeIfPresent(BoundedIOConfig.self, forKey: .boundedIO, default: .default)
+        appIntentsReadiness = try container.decodeIfPresent(AppIntentsReadinessConfig.self, forKey: .appIntentsReadiness, default: .default)
+        build = try container.decodeIfPresent(BuildCheckerConfig.self, forKey: .build, default: .default)
+        xcodeBuild = try container.decodeIfPresent(XcodeBuildCheckerConfig.self, forKey: .xcodeBuild, default: .default)
+        budgets = try container.decodeIfPresent(CheckerBudgetsConfig.self, forKey: .budgets, default: .default)
+        soak = try container.decodeIfPresent(SoakConfig.self, forKey: .soak, default: .default)
+        clean = try container.decodeIfPresent(CleanConfig.self, forKey: .clean, default: .default)
+        disclosure = try container.decodeIfPresent(DisclosureConfig.self, forKey: .disclosure, default: .default)
+        consistency = try container.decodeIfPresent(ConsistencyCheckerConfig.self, forKey: .consistency, default: .default)
+        ijs = try container.decodeIfPresent(IJSConfig.self, forKey: .ijs, default: .default)
         // One property on Configuration; merged from the top level and every nested section that checks its own
         // keys, so a caller reads one optional rather than four. See UnknownConfigurationKeys.merge(_:).
-        mutation = try container.decodeIfPresent(MutationConfig.self, forKey: .mutation) ?? .default
+        mutation = try container.decodeIfPresent(MutationConfig.self, forKey: .mutation, default: .default)
         unknownKeys = UnknownConfigurationKeys.merge([
             topLevelUnknownKeys, status.unknownKeys, consistency.unknownKeys, ijs.unknownKeys, mutation.unknownKeys,
         ])
-        complexity = try container.decodeIfPresent(ComplexityAnalyzerConfig.self, forKey: .complexity) ?? .default
-        legibility = try container.decodeIfPresent(LegibilityAnalyzerConfig.self, forKey: .legibility) ?? .default
-        docCoverage = try container.decodeIfPresent(DocCoverageConfig.self, forKey: .docCoverage) ?? .default
-        overrides = try container.decodeIfPresent([String: SeverityOverride].self, forKey: .overrides) ?? [:]
-        plugins = try container.decodeIfPresent([PluginConfig].self, forKey: .plugins) ?? []
-        customRules = try container.decodeIfPresent([CustomRuleConfig].self, forKey: .customRules) ?? []
-        idiom = try container.decodeIfPresent(IdiomConfig.self, forKey: .idiom) ?? IdiomConfig()
-        smells = try container.decodeIfPresent(SmellConfig.self, forKey: .smells) ?? SmellConfig()
-        duplication = try container.decodeIfPresent(DuplicationConfig.self, forKey: .duplication) ?? DuplicationConfig()
-        keychainSecrets = try container.decodeIfPresent(KeychainSecretsConfig.self, forKey: .keychainSecrets) ?? KeychainSecretsConfig()
-        privacyManifest = try container.decodeIfPresent(PrivacyManifestConfig.self, forKey: .privacyManifest) ?? PrivacyManifestConfig()
-        designTokens = try container.decodeIfPresent(DesignTokensConfig.self, forKey: .designTokens) ?? DesignTokensConfig()
-        docCode = try container.decodeIfPresent(DocCodeConfig.self, forKey: .docCode) ?? DocCodeConfig()
-        docGenerated = try container.decodeIfPresent(DocGeneratedConfig.self, forKey: .docGenerated) ?? DocGeneratedConfig()
+        complexity = try container.decodeIfPresent(ComplexityAnalyzerConfig.self, forKey: .complexity, default: .default)
+        legibility = try container.decodeIfPresent(LegibilityAnalyzerConfig.self, forKey: .legibility, default: .default)
+        docCoverage = try container.decodeIfPresent(DocCoverageConfig.self, forKey: .docCoverage, default: .default)
+        overrides = try container.decodeIfPresent([String: SeverityOverride].self, forKey: .overrides, default: [:])
+        plugins = try container.decodeIfPresent([PluginConfig].self, forKey: .plugins, default: [])
+        customRules = try container.decodeIfPresent([CustomRuleConfig].self, forKey: .customRules, default: [])
+        idiom = try container.decodeIfPresent(IdiomConfig.self, forKey: .idiom, default: IdiomConfig())
+        smells = try container.decodeIfPresent(SmellConfig.self, forKey: .smells, default: SmellConfig())
+        duplication = try container.decodeIfPresent(DuplicationConfig.self, forKey: .duplication, default: DuplicationConfig())
+        keychainSecrets = try container.decodeIfPresent(KeychainSecretsConfig.self, forKey: .keychainSecrets, default: KeychainSecretsConfig())
+        privacyManifest = try container.decodeIfPresent(PrivacyManifestConfig.self, forKey: .privacyManifest, default: PrivacyManifestConfig())
+        designTokens = try container.decodeIfPresent(DesignTokensConfig.self, forKey: .designTokens, default: DesignTokensConfig())
+        docCode = try container.decodeIfPresent(DocCodeConfig.self, forKey: .docCode, default: DocCodeConfig())
+        docGenerated = try container.decodeIfPresent(DocGeneratedConfig.self, forKey: .docGenerated, default: DocGeneratedConfig())
         minimumGateVersion = try container.decodeIfPresent(String.self, forKey: .minimumGateVersion)
-        suppressions = try container.decodeIfPresent(SuppressionPolicy.self, forKey: .suppressions) ?? .note
+        suppressions = try container.decodeIfPresent(SuppressionPolicy.self, forKey: .suppressions, default: .note)
+    }
+}
+
+private extension KeyedDecodingContainer {
+    /// `decodeIfPresent(_:forKey:)`, falling back to `defaultValue` when the key is absent
+    /// or null. The fallback is evaluated only when it is used, exactly as `??` would.
+    func decodeIfPresent<T: Decodable>(
+        _ type: T.Type, forKey key: Key, default defaultValue: @autoclosure () -> T
+    ) throws -> T {
+        try decodeIfPresent(type, forKey: key) ?? defaultValue()
     }
 }

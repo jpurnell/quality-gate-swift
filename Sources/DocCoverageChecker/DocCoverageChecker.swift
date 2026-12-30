@@ -88,25 +88,14 @@ public struct DocCoverageChecker: QualityChecker, Sendable {
         // Pass 2: index-backed inherited-doc detection and usage-priority ranking (optional, graceful degradation).
         var inheritedDocCount = 0
         if configuration.docCoverage.useIndexStore && totalPublicAPIs > 0 {
-            do {
-                let (indexDiagnostics, inherited) = try await runIndexPass(
-                    pass1Diagnostics: allDiagnostics,
-                    totalPublicAPIs: totalPublicAPIs,
-                    documentedAPIs: documentedAPIs,
-                    configuration: configuration
-                )
-                allDiagnostics.append(contentsOf: indexDiagnostics)
-                inheritedDocCount = inherited
-            } catch SkipMarker.skipped {
-                Self.logger.info("DocCoverage index pass skipped by marker")
-            } catch {
-                Self.logger.warning("DocCoverage index pass failed: \(error.localizedDescription, privacy: .public)")
-                allDiagnostics.append(Diagnostic(
-                    severity: .note,
-                    message: "DocCoverage Pass 2 skipped: \(error.localizedDescription)",
-                    ruleId: "doc-coverage.index-pass.skipped"
-                ))
-            }
+            let (indexDiagnostics, inherited) = await runIndexPassDegrading(
+                pass1Diagnostics: allDiagnostics,
+                totalPublicAPIs: totalPublicAPIs,
+                documentedAPIs: documentedAPIs,
+                configuration: configuration
+            )
+            allDiagnostics.append(contentsOf: indexDiagnostics)
+            inheritedDocCount = inherited
         }
 
         let duration = ContinuousClock.now - startTime
@@ -130,28 +119,13 @@ public struct DocCoverageChecker: QualityChecker, Sendable {
         // Add summary diagnostic
         var finalDiagnostics = allDiagnostics
         if totalPublicAPIs > 0 {
-            if inheritedDocCount > 0 {
-                // Replace with adjusted summary showing both explicit and effective.
-                let adjusted = DocCoverageIndexPass.adjustedSummary(
-                    totalAPIs: totalPublicAPIs,
-                    explicitlyDocumented: documentedAPIs,
-                    inheritedCount: inheritedDocCount,
-                    threshold: configuration.docCoverageThreshold
-                )
-                finalDiagnostics.insert(adjusted, at: 0)
-            } else {
-                let explicitPercent = totalPublicAPIs > 0
-                    ? (documentedAPIs * 100) / totalPublicAPIs
-                    : 100
-                let summaryMessage = "Documentation coverage: \(explicitPercent)% (\(documentedAPIs)/\(totalPublicAPIs) public APIs documented)"
-                let summarySeverity: Diagnostic.Severity = status == .passed ? .note : .warning
-
-                finalDiagnostics.insert(Diagnostic(
-                    severity: summarySeverity,
-                    message: summaryMessage,
-                    ruleId: "doc-coverage-summary"
-                ), at: 0)
-            }
+            finalDiagnostics.insert(Self.summaryDiagnostic(
+                totalPublicAPIs: totalPublicAPIs,
+                documentedAPIs: documentedAPIs,
+                inheritedDocCount: inheritedDocCount,
+                status: status,
+                threshold: configuration.docCoverageThreshold
+            ), at: 0)
         }
 
         return CheckResult(
@@ -207,7 +181,63 @@ public struct DocCoverageChecker: QualityChecker, Sendable {
         return false
     }
 
+    /// The coverage summary that leads the diagnostics: the adjusted one (explicit and
+    /// effective) when Pass 2 found inherited docs, otherwise the explicit figure.
+    private static func summaryDiagnostic(
+        totalPublicAPIs: Int, documentedAPIs: Int, inheritedDocCount: Int,
+        status: CheckResult.Status, threshold: Int?
+    ) -> Diagnostic {
+        if inheritedDocCount > 0 {
+            // Replace with adjusted summary showing both explicit and effective.
+            return DocCoverageIndexPass.adjustedSummary(
+                totalAPIs: totalPublicAPIs,
+                explicitlyDocumented: documentedAPIs,
+                inheritedCount: inheritedDocCount,
+                threshold: threshold
+            )
+        }
+        let explicitPercent = totalPublicAPIs > 0
+            ? (documentedAPIs * 100) / totalPublicAPIs
+            : 100
+        let summaryMessage = "Documentation coverage: \(explicitPercent)% (\(documentedAPIs)/\(totalPublicAPIs) public APIs documented)"
+        let summarySeverity: Diagnostic.Severity = status == .passed ? .note : .warning
+
+        return Diagnostic(
+            severity: summarySeverity,
+            message: summaryMessage,
+            ruleId: "doc-coverage-summary"
+        )
+    }
+
     // MARK: - Pass 2 (index-backed)
+
+    /// Pass 2 with its failures degraded to a note: a missing or stale index store never
+    /// fails the quality gate.
+    private func runIndexPassDegrading(
+        pass1Diagnostics: [Diagnostic],
+        totalPublicAPIs: Int,
+        documentedAPIs: Int,
+        configuration: Configuration
+    ) async -> (diagnostics: [Diagnostic], inheritedCount: Int) {
+        do {
+            return try await runIndexPass(
+                pass1Diagnostics: pass1Diagnostics,
+                totalPublicAPIs: totalPublicAPIs,
+                documentedAPIs: documentedAPIs,
+                configuration: configuration
+            )
+        } catch SkipMarker.skipped {
+            Self.logger.info("DocCoverage index pass skipped by marker")
+            return ([], 0)
+        } catch {
+            Self.logger.warning("DocCoverage index pass failed: \(error.localizedDescription, privacy: .public)")
+            return ([Diagnostic(
+                severity: .note,
+                message: "DocCoverage Pass 2 skipped: \(error.localizedDescription)",
+                ruleId: "doc-coverage.index-pass.skipped"
+            )], 0)
+        }
+    }
 
     /// Attempts to locate an index store and run inherited-doc detection and usage-priority ranking.
     private func runIndexPass(
@@ -236,6 +266,38 @@ public struct DocCoverageChecker: QualityChecker, Sendable {
             return ([], 0)
         }
 
+        let undocumentedAPIs = Self.undocumentedAPIs(from: missingDocDiagnostics, in: session)
+
+        // Step 2: Protocol inheritance detection.
+        // Protocol-method USR resolution requires complex overrideOf/baseOf graph
+        // traversal that IndexStoreDB does not directly expose. Return empty for now
+        // so classifyInheritedDocs passes all APIs through as remaining.
+        let protocolRequirementDocs: [String: Bool] = [:]
+
+        // Step 3: Get reference counts for usage-priority ranking.
+        let referenceCounts = Self.referenceCounts(
+            for: undocumentedAPIs, in: session,
+            includeTestReferences: configuration.docCoverage.includeTestReferences)
+
+        // Step 4: Classify inherited docs and rank by usage.
+        let (inheritedDiagnostics, remaining) = DocCoverageIndexPass.classifyInheritedDocs(
+            undocumentedAPIs: undocumentedAPIs,
+            protocolRequirementDocs: protocolRequirementDocs
+        )
+        let usagePriorityDiagnostics = DocCoverageIndexPass.rankByUsage(
+            undocumentedAPIs: remaining,
+            referenceCounts: referenceCounts
+        )
+
+        // Step 5: Return combined diagnostics and inherited count.
+        let combinedDiagnostics = inheritedDiagnostics + usagePriorityDiagnostics
+        return (combinedDiagnostics, inheritedDiagnostics.count)
+    }
+
+    /// The undocumented APIs Pass 1 reported, each with its USR where the index can resolve it.
+    private static func undocumentedAPIs(
+        from missingDocDiagnostics: [Diagnostic], in session: IndexStoreSession
+    ) -> [DocCoverageIndexPass.UndocumentedAPI] {
         var undocumentedAPIs: [DocCoverageIndexPass.UndocumentedAPI] = []
         let messagePattern = /Public (\w+) '([^']+)' is missing documentation/
 
@@ -279,14 +341,15 @@ public struct DocCoverageChecker: QualityChecker, Sendable {
                 usr: usr
             ))
         }
+        return undocumentedAPIs
+    }
 
-        // Step 2: Protocol inheritance detection.
-        // Protocol-method USR resolution requires complex overrideOf/baseOf graph
-        // traversal that IndexStoreDB does not directly expose. Return empty for now
-        // so classifyInheritedDocs passes all APIs through as remaining.
-        let protocolRequirementDocs: [String: Bool] = [:]
-
-        // Step 3: Get reference counts for usage-priority ranking.
+    /// How often each resolvable API is referenced, optionally ignoring references from tests.
+    private static func referenceCounts(
+        for undocumentedAPIs: [DocCoverageIndexPass.UndocumentedAPI],
+        in session: IndexStoreSession,
+        includeTestReferences: Bool
+    ) -> [String: Int] {
         var referenceCounts: [String: Int] = [:]
         for api in undocumentedAPIs {
             guard let usr = api.usr else { continue }
@@ -294,7 +357,7 @@ public struct DocCoverageChecker: QualityChecker, Sendable {
 
             // Optionally filter out test-target references.
             let filteredRefs: [ConformanceQuery.SymbolReference]
-            if configuration.docCoverage.includeTestReferences {
+            if includeTestReferences {
                 filteredRefs = refs
             } else {
                 filteredRefs = refs.filter { ref in
@@ -304,20 +367,7 @@ public struct DocCoverageChecker: QualityChecker, Sendable {
 
             referenceCounts[api.name] = filteredRefs.count
         }
-
-        // Step 4: Classify inherited docs and rank by usage.
-        let (inheritedDiagnostics, remaining) = DocCoverageIndexPass.classifyInheritedDocs(
-            undocumentedAPIs: undocumentedAPIs,
-            protocolRequirementDocs: protocolRequirementDocs
-        )
-        let usagePriorityDiagnostics = DocCoverageIndexPass.rankByUsage(
-            undocumentedAPIs: remaining,
-            referenceCounts: referenceCounts
-        )
-
-        // Step 5: Return combined diagnostics and inherited count.
-        let combinedDiagnostics = inheritedDiagnostics + usagePriorityDiagnostics
-        return (combinedDiagnostics, inheritedDiagnostics.count)
+        return referenceCounts
     }
 
     // MARK: - Private Implementation

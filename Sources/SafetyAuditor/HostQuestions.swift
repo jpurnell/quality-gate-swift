@@ -108,25 +108,39 @@ enum HostCarrying {
     static func hostRoot(of value: ExprSyntax, names: HostNames) -> String? {
         var current = RequestFlowCollector.unwrapped(value)
         for _ in 0..<8 {
-            if let reference = current.as(DeclReferenceExprSyntax.self) {
-                return names.hosts[reference.baseName.text]
-            }
-            if let sequence = current.as(SequenceExprSyntax.self) {
-                // `host ?? ""`: the host, with a default.
-                guard let first = operands(of: sequence, joinedBy: ["??"]).first else { return nil }
-                current = RequestFlowCollector.unwrapped(first)
-            } else if let call = current.as(FunctionCallExprSyntax.self),
-                      let member = call.calledExpression.as(MemberAccessExprSyntax.self), let base = member.base {
-                if member.declName.baseName.text == "host" { return RequestFlowCollector.rootName(of: base) }
-                guard RequestFlowCollector.hostTransforms.contains(member.declName.baseName.text) else { return nil }
-                current = RequestFlowCollector.unwrapped(base)
-            } else if let member = current.as(MemberAccessExprSyntax.self), let base = member.base {
-                return member.declName.baseName.text == "host" ? RequestFlowCollector.rootName(of: base) : nil
-            } else {
-                return nil
+            switch hostStep(from: current, names: names) {
+            case .answer(let root): return root
+            case .next(let next): current = next
             }
         }
         return nil
+    }
+
+    /// One step of ``hostRoot(of:names:)``'s climb: an answer, or the expression to look at next.
+    private enum HostStep {
+        case answer(String?)
+        case next(ExprSyntax)
+    }
+
+    private static func hostStep(from current: ExprSyntax, names: HostNames) -> HostStep {
+        if let reference = current.as(DeclReferenceExprSyntax.self) {
+            return .answer(names.hosts[reference.baseName.text])
+        }
+        if let sequence = current.as(SequenceExprSyntax.self) {
+            // `host ?? ""`: the host, with a default.
+            guard let first = operands(of: sequence, joinedBy: ["??"]).first else { return .answer(nil) }
+            return .next(RequestFlowCollector.unwrapped(first))
+        }
+        if let call = current.as(FunctionCallExprSyntax.self),
+           let member = call.calledExpression.as(MemberAccessExprSyntax.self), let base = member.base {
+            if member.declName.baseName.text == "host" { return .answer(RequestFlowCollector.rootName(of: base)) }
+            guard RequestFlowCollector.hostTransforms.contains(member.declName.baseName.text) else { return .answer(nil) }
+            return .next(RequestFlowCollector.unwrapped(base))
+        }
+        if let member = current.as(MemberAccessExprSyntax.self), let base = member.base {
+            return .answer(member.declName.baseName.text == "host" ? RequestFlowCollector.rootName(of: base) : nil)
+        }
+        return .answer(nil)
     }
 
     /// The URL a value was constructed to hold: `url` for `URLComponents(url: url, …)`.
@@ -168,37 +182,61 @@ enum HostCarrying {
         if let reference = value.as(DeclReferenceExprSyntax.self) {
             return names.carried[reference.baseName.text] ?? found
         }
-        var parts: [ExprSyntax] = []
-        if let tuple = value.as(TupleExprSyntax.self) {
-            parts = tuple.elements.map(\.expression)
-        } else if let literal = value.as(StringLiteralExprSyntax.self) {
-            parts = literal.segments.compactMap { $0.as(ExpressionSegmentSyntax.self) }
-                .flatMap { $0.expressions.map(\.expression) }
-        } else if let sequence = value.as(SequenceExprSyntax.self) {
-            parts = operands(of: sequence, joinedBy: joining)
-        } else if let ternary = value.as(TernaryExprSyntax.self) {
-            parts = [ternary.thenExpression, ternary.elseExpression]
-        } else if let call = value.as(FunctionCallExprSyntax.self) {
-            if let member = call.calledExpression.as(MemberAccessExprSyntax.self),
-               RequestFlowCollector.comparisons.contains(member.declName.baseName.text) {
-                return found
-            }
-            let name = callee(call)
-            for (index, argument) in call.arguments.enumerated() {
-                if let name, let whole = wholeName(argument.expression, names: names) {
-                    for root in names.urls(of: whole) {
-                        found.calls.append(.init(
-                            root: root, slot: RequestSlot(function: name, label: argument.label?.text ?? "_\(index)")))
-                    }
-                } else {
-                    parts.append(argument.expression)
-                }
-            }
+        var parts: [ExprSyntax]
+        if let call = value.as(FunctionCallExprSyntax.self) {
+            guard let split = callCarry(call, names: names, callee: callee) else { return found }
+            found = split.found
+            parts = split.parts
+        } else {
+            parts = carriedParts(of: value)
         }
         for part in parts {
             found.merge(carry(in: part, names: names, callee: callee, depth: depth + 1))
         }
         return found
+    }
+
+    /// The parts of a tuple, string, operator sequence or ternary that may carry a host.
+    private static func carriedParts(of value: ExprSyntax) -> [ExprSyntax] {
+        if let tuple = value.as(TupleExprSyntax.self) {
+            return tuple.elements.map(\.expression)
+        }
+        if let literal = value.as(StringLiteralExprSyntax.self) {
+            return literal.segments.compactMap { $0.as(ExpressionSegmentSyntax.self) }
+                .flatMap { $0.expressions.map(\.expression) }
+        }
+        if let sequence = value.as(SequenceExprSyntax.self) {
+            return operands(of: sequence, joinedBy: joining)
+        }
+        if let ternary = value.as(TernaryExprSyntax.self) {
+            return [ternary.thenExpression, ternary.elseExpression]
+        }
+        return []
+    }
+
+    /// What a call carries outright — URLs handed to it whole — and the arguments still to be
+    /// looked into; `nil` for a comparison, which carries nothing.
+    private static func callCarry(
+        _ call: FunctionCallExprSyntax, names: HostNames, callee: Callee
+    ) -> (found: HostCarry, parts: [ExprSyntax])? {
+        if let member = call.calledExpression.as(MemberAccessExprSyntax.self),
+           RequestFlowCollector.comparisons.contains(member.declName.baseName.text) {
+            return nil
+        }
+        var found = HostCarry()
+        var parts: [ExprSyntax] = []
+        let name = callee(call)
+        for (index, argument) in call.arguments.enumerated() {
+            guard let name, let whole = wholeName(argument.expression, names: names) else {
+                parts.append(argument.expression)
+                continue
+            }
+            let slot = RequestSlot(function: name, label: argument.label?.text ?? "_\(index)")
+            for root in names.urls(of: whole) {
+                found.calls.append(.init(root: root, slot: slot))
+            }
+        }
+        return (found, parts)
     }
 
     /// A bare name that is not already known to be a host or to hold one: a value handed over
@@ -312,49 +350,72 @@ final class HostQuestionReader: SyntaxVisitor {
         // `.lowercased()`, a tuple, a call it is an argument of, a string it is interpolated into.
         for _ in 0..<12 {
             guard let parent = current.parent else { return false }
-            if parent.is(OptionalChainingExprSyntax.self) || parent.is(ForceUnwrapExprSyntax.self)
-                || parent.is(PrefixOperatorExprSyntax.self) || parent.is(TryExprSyntax.self)
-                || parent.is(AwaitExprSyntax.self) {
-                current = parent
-            } else if let member = parent.as(MemberAccessExprSyntax.self), member.base?.id == current.id {
-                let name = member.declName.baseName.text
-                if RequestFlowCollector.comparisons.contains(name) { return true }
-                guard RequestFlowCollector.hostTransforms.contains(name) else { return false }
-                current = parent
-            } else if let call = parent.as(FunctionCallExprSyntax.self), call.calledExpression.id == current.id {
-                current = parent
-            } else if parent.is(ExprListSyntax.self), let sequence = parent.parent?.as(SequenceExprSyntax.self) {
-                switch comparison(of: current, in: sequence) {
-                case .compared: return true
-                case .presence: return false
-                case .coalesced: current = Syntax(sequence)
-                case .other: return false
-                }
-            } else if let argument = parent.as(LabeledExprSyntax.self) {
-                guard let list = argument.parent, let owner = list.parent else { return false }
-                if owner.is(TupleExprSyntax.self) {
-                    // `(url.host)`, and `(url.scheme, url.host, url.port)`: a value made of it.
-                    current = owner
-                } else if let call = owner.as(FunctionCallExprSyntax.self) {
-                    let method = call.calledExpression.as(MemberAccessExprSyntax.self)?.declName.baseName.text
-                    if method.map(RequestFlowCollector.comparisons.contains) == true { return true }
-                    if !carried, isInCondition(Syntax(call)) { return true }
-                    // `Endpoint(host: url.host) == expected`: the call's result is what is asked about.
-                    current = owner
-                } else if owner.is(ExpressionSegmentSyntax.self),
-                          let literal = owner.parent?.parent, literal.is(StringLiteralExprSyntax.self) {
-                    // `"\(url.scheme)://\(url.host)" == expected`.
-                    current = literal
-                } else {
-                    return false
-                }
-            } else if let switched = parent.as(SwitchExprSyntax.self) {
-                return switched.subject.id == current.id
-            } else {
-                return false
+            switch climb(from: current, to: parent, carried: carried) {
+            case .answer(let asked): return asked
+            case .next(let next): current = next
             }
         }
         return false
+    }
+
+    /// One step of ``isQuestion(about:carried:)``'s climb: an answer, or the node to climb from next.
+    private enum Climb {
+        case answer(Bool)
+        case next(Syntax)
+    }
+
+    private static func climb(from current: Syntax, to parent: Syntax, carried: Bool) -> Climb {
+        if parent.is(OptionalChainingExprSyntax.self) || parent.is(ForceUnwrapExprSyntax.self)
+            || parent.is(PrefixOperatorExprSyntax.self) || parent.is(TryExprSyntax.self)
+            || parent.is(AwaitExprSyntax.self) {
+            return .next(parent)
+        }
+        if let member = parent.as(MemberAccessExprSyntax.self), member.base?.id == current.id {
+            let name = member.declName.baseName.text
+            if RequestFlowCollector.comparisons.contains(name) { return .answer(true) }
+            guard RequestFlowCollector.hostTransforms.contains(name) else { return .answer(false) }
+            return .next(parent)
+        }
+        if let call = parent.as(FunctionCallExprSyntax.self), call.calledExpression.id == current.id {
+            return .next(parent)
+        }
+        if parent.is(ExprListSyntax.self), let sequence = parent.parent?.as(SequenceExprSyntax.self) {
+            switch comparison(of: current, in: sequence) {
+            case .compared: return .answer(true)
+            case .presence: return .answer(false)
+            case .coalesced: return .next(Syntax(sequence))
+            case .other: return .answer(false)
+            }
+        }
+        if let argument = parent.as(LabeledExprSyntax.self) {
+            return climb(fromArgument: argument, carried: carried)
+        }
+        if let switched = parent.as(SwitchExprSyntax.self) {
+            return .answer(switched.subject.id == current.id)
+        }
+        return .answer(false)
+    }
+
+    /// The climb from an argument: of a tuple, of a call, or of a string interpolation.
+    private static func climb(fromArgument argument: LabeledExprSyntax, carried: Bool) -> Climb {
+        guard let list = argument.parent, let owner = list.parent else { return .answer(false) }
+        if owner.is(TupleExprSyntax.self) {
+            // `(url.host)`, and `(url.scheme, url.host, url.port)`: a value made of it.
+            return .next(owner)
+        }
+        if let call = owner.as(FunctionCallExprSyntax.self) {
+            let method = call.calledExpression.as(MemberAccessExprSyntax.self)?.declName.baseName.text
+            if method.map(RequestFlowCollector.comparisons.contains) == true { return .answer(true) }
+            if !carried, isInCondition(Syntax(call)) { return .answer(true) }
+            // `Endpoint(host: url.host) == expected`: the call's result is what is asked about.
+            return .next(owner)
+        }
+        if owner.is(ExpressionSegmentSyntax.self),
+           let literal = owner.parent?.parent, literal.is(StringLiteralExprSyntax.self) {
+            // `"\(url.scheme)://\(url.host)" == expected`.
+            return .next(literal)
+        }
+        return .answer(false)
     }
 
     private enum Comparison { case compared, presence, coalesced, other }
@@ -460,21 +521,25 @@ final class HostCarrierReader: SyntaxVisitor {
               isProperty(elements[0]) else { return .visitChildren }
         if elements.count == 3 {
             take(elements[2])
-        } else {
-            // What is assigned is a default or a concatenation of its operands — or, with any
-            // other operator, something else: `present = url.host != nil` stores a `Bool`.
-            var operands: [ExprSyntax] = []
-            for (offset, element) in elements.dropFirst(2).enumerated() {
-                if offset % 2 == 1 {
-                    guard let symbol = element.as(BinaryOperatorExprSyntax.self)?.operator.text,
-                          symbol == "??" || symbol == "+" else { return .visitChildren }
-                } else {
-                    operands.append(element)
-                }
-            }
+        } else if let operands = Self.assignedOperands(elements.dropFirst(2)) {
             operands.forEach(take)
         }
         return .visitChildren
+    }
+
+    /// What is assigned is a default or a concatenation of its operands — or, with any other
+    /// operator, something else (`nil`): `present = url.host != nil` stores a `Bool`.
+    private static func assignedOperands(_ assigned: ArraySlice<ExprSyntax>) -> [ExprSyntax]? {
+        var operands: [ExprSyntax] = []
+        for (offset, element) in assigned.enumerated() {
+            if offset % 2 == 1 {
+                guard let symbol = element.as(BinaryOperatorExprSyntax.self)?.operator.text,
+                      symbol == "??" || symbol == "+" else { return nil }
+            } else {
+                operands.append(element)
+            }
+        }
+        return operands
     }
 
     override func visit(_ node: FunctionCallExprSyntax) -> SyntaxVisitorContinueKind {

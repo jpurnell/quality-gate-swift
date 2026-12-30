@@ -296,7 +296,11 @@ final class CLIAccessibilityVisitor: SyntaxVisitor {
     /// Strips `\u{...}` unicode escapes, real ESC chars, and leftover CSI bodies
     /// (`[<params><letter>`) so only genuinely visible characters remain.
     static func removingEscapes(_ text: String) -> String {
-        // Pass 1: drop \u{...} spelled escapes and real ESC control chars.
+        droppingCSIBodies(droppingSpelledAndRealEscapes(text))
+    }
+
+    /// Pass 1: drops `\u{...}` spelled escapes and real ESC control chars.
+    private static func droppingSpelledAndRealEscapes(_ text: String) -> String {
         let chars = Array(text)
         var pass1 = ""
         var i = 0
@@ -311,7 +315,11 @@ final class CLIAccessibilityVisitor: SyntaxVisitor {
             pass1.append(chars[i])
             i += 1
         }
-        // Pass 2: drop leftover CSI bodies "[<digits/;/?>*<letter>".
+        return pass1
+    }
+
+    /// Pass 2: drops leftover CSI bodies "[<digits/;/?>*<letter>".
+    private static func droppingCSIBodies(_ pass1: String) -> String {
         let p = Array(pass1)
         var out = ""
         var k = 0

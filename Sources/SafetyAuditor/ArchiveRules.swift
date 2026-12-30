@@ -455,10 +455,7 @@ extension SecurityVisitor {
         let standardisedAtBinding = initialiser.map(Self.endsStandardised) ?? false
         var unstandardisedLine: Int?
         for check in checks.conditions where Self.mentions(check.text, subject) {
-            if check.text.contains(".isContained(in:")
-                || configuration.containmentCheckers.contains(where: { check.text.contains($0 + "(") }) {
-                return .contained
-            }
+            if isCheckerCondition(check.text) { return .contained }
             guard check.text.contains("pathComponents.starts(with:") || Self.hasSeparatedPrefixTest(check.text) else { continue }
             let standardisedHere = Self.standardisers.contains { check.text.contains("\(subject).\($0)") }
             if standardisedAtBinding || standardisedHere { return .contained }
@@ -466,6 +463,12 @@ extension SecurityVisitor {
         }
         if let line = unstandardisedLine { return .comparedNotStandardised(line: line) }
         return standardisedAtBinding ? .standardisedNotCompared : .unchecked
+    }
+
+    /// Whether a condition's text calls `isContained(in:)` or a configured containment checker.
+    private func isCheckerCondition(_ text: String) -> Bool {
+        text.contains(".isContained(in:")
+            || configuration.containmentCheckers.contains(where: { text.contains($0 + "(") })
     }
 
     /// Whether `expression` ends in a chain of path accessors that includes a standardiser.

@@ -199,41 +199,53 @@ final class ManifestCollector: SyntaxVisitor {
                 continue
             }
 
-            switch name {
-            case "swiftLanguageMode", "swiftLanguageVersion":
-                if let mode = call.arguments.first.flatMap({ languageMode(from: $0.expression) }) {
-                    targetLanguageMode = mode
-                }
-            case "enableUpcomingFeature":
-                if let feature = firstStringLiteral(call) {
-                    flags += ["-enable-upcoming-feature", feature]
-                }
-            case "enableExperimentalFeature":
-                if let feature = firstStringLiteral(call) {
-                    flags += ["-enable-experimental-feature", feature]
-                }
-            case "define":
-                if let symbol = firstStringLiteral(call) {
-                    flags.append("-D\(symbol)")
-                }
-            case "unsafeFlags":
-                if let array = call.arguments.first?.expression.as(ArrayExprSyntax.self) {
-                    flags += array.elements.compactMap { stringValue($0.expression) }
-                }
-            case "strictMemorySafety":
-                flags.append("-strict-memory-safety")
-            case "interoperabilityMode":
-                if let mode = call.arguments.first.flatMap({ memberName($0.expression) }) {
-                    flags.append("-cxx-interoperability-mode=\(mode.lowercased() == "cxx" ? "default" : mode)")
-                }
-            case "treatAllWarnings", "treatWarning", "headerSearchPath", "linkedLibrary", "linkedFramework":
-                // Deliberately ignored: they change diagnostics or linking, and this checker
-                // only typechecks. Named here so the omission is a decision, not an oversight.
-                break
-            default:
-                unrecognised.append(name)
-            }
+            apply(setting: name, call: call)
         }
+    }
+
+    /// Translates one recognised setting into compiler flags or the language mode, and names
+    /// an unrecognised one.
+    private func apply(setting name: String, call: FunctionCallExprSyntax) {
+        switch name {
+        case "swiftLanguageMode", "swiftLanguageVersion":
+            if let mode = call.arguments.first.flatMap({ languageMode(from: $0.expression) }) {
+                targetLanguageMode = mode
+            }
+        case "enableUpcomingFeature":
+            if let feature = firstStringLiteral(call) {
+                flags += ["-enable-upcoming-feature", feature]
+            }
+        case "enableExperimentalFeature":
+            if let feature = firstStringLiteral(call) {
+                flags += ["-enable-experimental-feature", feature]
+            }
+        case "define":
+            if let symbol = firstStringLiteral(call) {
+                flags.append("-D\(symbol)")
+            }
+        case "unsafeFlags":
+            if let array = call.arguments.first?.expression.as(ArrayExprSyntax.self) {
+                flags += array.elements.compactMap { stringValue($0.expression) }
+            }
+        case "strictMemorySafety":
+            flags.append("-strict-memory-safety")
+        case "interoperabilityMode":
+            if let flag = interoperabilityFlag(call) {
+                flags.append(flag)
+            }
+        case "treatAllWarnings", "treatWarning", "headerSearchPath", "linkedLibrary", "linkedFramework":
+            // Deliberately ignored: they change diagnostics or linking, and this checker
+            // only typechecks. Named here so the omission is a decision, not an oversight.
+            break
+        default:
+            unrecognised.append(name)
+        }
+    }
+
+    /// `-cxx-interoperability-mode=…` for `.interoperabilityMode(.Cxx)` and its kin.
+    private func interoperabilityFlag(_ call: FunctionCallExprSyntax) -> String? {
+        guard let mode = call.arguments.first.flatMap({ memberName($0.expression) }) else { return nil }
+        return "-cxx-interoperability-mode=\(mode.lowercased() == "cxx" ? "default" : mode)"
     }
 
     // MARK: - Shapes

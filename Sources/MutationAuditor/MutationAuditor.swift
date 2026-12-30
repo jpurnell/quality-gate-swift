@@ -264,44 +264,57 @@ public enum MutationDiagnostics {
     public static func regression(_ results: [RegressionValidator.CommitResult], range: String) -> [Diagnostic] {
         var diagnostics: [Diagnostic] = []
         for commit in results {
-            let short = String(commit.sha.prefix(10))
-            switch commit.verdict {
-            case .reproduced:
-                diagnostics.append(Diagnostic(severity: .note, message: "\(short) \(commit.subject): its tests fail on the parent's source, as a regression test should (\(commit.seconds) s)",
-                                              ruleId: "mutation.regression-reproduced"))
-            case .notReproduced:
-                for file in commit.files where file.verdict == .notReproduced {
-                    diagnostics.append(Diagnostic(
-                        severity: .warning,
-                        message: "\(short) \(commit.subject): this test passes on the source the commit fixed, so it does not show the bug it guards (\(file.suites.joined(separator: ", ")))",
-                        filePath: file.path, ruleId: "mutation.regression-not-reproduced",
-                        suggestedFix: "Make the test exercise the input that failed before the fix; check it fails with `quality-gate mutation --regression \(short)`."))
-                }
-            case .unbuildable:
-                diagnostics.append(Diagnostic(severity: .note, message: "\(short) \(commit.subject): \(commit.detail ?? "its tests do not compile against the parent's source")",
-                                              ruleId: "mutation.regression-unbuildable"))
-            case .noTest:
-                diagnostics.append(Diagnostic(severity: .warning, message: "\(short) \(commit.subject): a fix with no test",
-                                              ruleId: "mutation.regression-no-test"))
-            case .noSuite:
-                diagnostics.append(Diagnostic(severity: .warning, message: "\(short) \(commit.subject): \(commit.detail ?? "no test ran"), so nothing was learned",
-                                              ruleId: "mutation.regression-no-suite"))
-            case .notAnalyzed:
-                diagnostics.append(Diagnostic(severity: .warning, message: "\(short) \(commit.subject): not analyzed — \(commit.detail ?? "unknown reason")",
-                                              ruleId: "mutation.regression-not-analyzed"))
-            }
-            if commit.verdict != .unbuildable {
-                for file in commit.files where file.verdict == .unbuildable {
-                    diagnostics.append(Diagnostic(
-                        severity: .note,
-                        message: "\(short) \(commit.subject): this test does not compile against the parent's source (it likely uses API the fix added), so it cannot show the old bug",
-                        filePath: file.path, ruleId: "mutation.regression-unbuildable"))
-                }
-            }
+            diagnostics.append(contentsOf: regressionDiagnostics(commit))
         }
         diagnostics.append(Diagnostic(severity: .note, message: "mutation regression: \(results.count) fix commit\(results.count == 1 ? "" : "s") in \(range) replayed — " +
                                       Dictionary(grouping: results, by: \.verdict.rawValue).sorted { $0.key < $1.key }.map { "\($0.value.count) \($0.key)" }.joined(separator: " · "),
                                       ruleId: "mutation.regression-summary"))
+        return diagnostics
+    }
+
+    /// The diagnostics for one replayed fix commit: its verdict, then any test file that does not compile on the parent.
+    private static func regressionDiagnostics(_ commit: RegressionValidator.CommitResult) -> [Diagnostic] {
+        let short = String(commit.sha.prefix(10))
+        var diagnostics = verdictDiagnostics(commit, short: short)
+        if commit.verdict != .unbuildable {
+            for file in commit.files where file.verdict == .unbuildable {
+                diagnostics.append(Diagnostic(
+                    severity: .note,
+                    message: "\(short) \(commit.subject): this test does not compile against the parent's source (it likely uses API the fix added), so it cannot show the old bug",
+                    filePath: file.path, ruleId: "mutation.regression-unbuildable"))
+            }
+        }
+        return diagnostics
+    }
+
+    /// The diagnostics a commit's verdict produces.
+    private static func verdictDiagnostics(_ commit: RegressionValidator.CommitResult, short: String) -> [Diagnostic] {
+        var diagnostics: [Diagnostic] = []
+        switch commit.verdict {
+        case .reproduced:
+            diagnostics.append(Diagnostic(severity: .note, message: "\(short) \(commit.subject): its tests fail on the parent's source, as a regression test should (\(commit.seconds) s)",
+                                          ruleId: "mutation.regression-reproduced"))
+        case .notReproduced:
+            for file in commit.files where file.verdict == .notReproduced {
+                diagnostics.append(Diagnostic(
+                    severity: .warning,
+                    message: "\(short) \(commit.subject): this test passes on the source the commit fixed, so it does not show the bug it guards (\(file.suites.joined(separator: ", ")))",
+                    filePath: file.path, ruleId: "mutation.regression-not-reproduced",
+                    suggestedFix: "Make the test exercise the input that failed before the fix; check it fails with `quality-gate mutation --regression \(short)`."))
+            }
+        case .unbuildable:
+            diagnostics.append(Diagnostic(severity: .note, message: "\(short) \(commit.subject): \(commit.detail ?? "its tests do not compile against the parent's source")",
+                                          ruleId: "mutation.regression-unbuildable"))
+        case .noTest:
+            diagnostics.append(Diagnostic(severity: .warning, message: "\(short) \(commit.subject): a fix with no test",
+                                          ruleId: "mutation.regression-no-test"))
+        case .noSuite:
+            diagnostics.append(Diagnostic(severity: .warning, message: "\(short) \(commit.subject): \(commit.detail ?? "no test ran"), so nothing was learned",
+                                          ruleId: "mutation.regression-no-suite"))
+        case .notAnalyzed:
+            diagnostics.append(Diagnostic(severity: .warning, message: "\(short) \(commit.subject): not analyzed — \(commit.detail ?? "unknown reason")",
+                                          ruleId: "mutation.regression-not-analyzed"))
+        }
         return diagnostics
     }
 }

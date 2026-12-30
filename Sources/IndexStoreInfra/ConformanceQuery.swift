@@ -83,18 +83,25 @@ public enum ConformanceQuery {
                 roles: [.reference, .baseOf]
             )
             for occ in occs {
-                for rel in occ.relations {
-                    if rel.roles.contains(.baseOf) {
-                        if let files, !files.contains(occ.location.path) { continue }
-                        conformers.append(Conformer(
-                            typeName: rel.symbol.name,
-                            usr: rel.symbol.usr,
-                            filePath: occ.location.path,
-                            line: occ.location.line
-                        ))
-                    }
-                }
+                conformers += conformersRecorded(by: occ, limitToFiles: files)
             }
+        }
+        return conformers
+    }
+
+    /// The types an occurrence of a protocol records as conforming to it (`.baseOf` relations).
+    private static func conformersRecorded(
+        by occ: SymbolOccurrence, limitToFiles files: Set<String>?
+    ) -> [Conformer] {
+        var conformers: [Conformer] = []
+        for rel in occ.relations where rel.roles.contains(.baseOf) {
+            if let files, !files.contains(occ.location.path) { continue }
+            conformers.append(Conformer(
+                typeName: rel.symbol.name,
+                usr: rel.symbol.usr,
+                filePath: occ.location.path,
+                line: occ.location.line
+            ))
         }
         return conformers
     }

@@ -51,11 +51,9 @@ public enum DeclaredTypes {
                 let url = entry.url
                 guard let text = SourceFileReader.read(url, checker: "doc-lint") else { continue }
                 let module = moduleName(of: url, spelling: spelling) ?? "Module"
-                for (name, path) in colliding(in: text, moduleName: module, names: names) {
-                    // First declaration wins, so the map is stable whatever order the
-                    // file system hands the tree back in.
-                    if result[name] == nil { result[name] = path }
-                }
+                // First declaration wins, so the map is stable whatever order the
+                // file system hands the tree back in.
+                result.merge(colliding(in: text, moduleName: module, names: names)) { first, _ in first }
             }
         }
         return result

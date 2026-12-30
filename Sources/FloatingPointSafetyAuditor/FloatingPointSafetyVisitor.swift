@@ -789,34 +789,44 @@ final class FloatingPointSafetyVisitor: SyntaxVisitor {
         }
 
         if let memberAccess = expr.as(MemberAccessExprSyntax.self) {
-            // Only the allowlisted static members are known to be the type
-            // itself. `Double.dimension` is an `Int`, and syntax cannot tell.
-            if let base = memberAccess.base,
-               let baseRef = base.as(DeclReferenceExprSyntax.self),
-               fpTypeNames.contains(baseRef.baseName.text),
-               floatingPointStaticMembers.contains(memberAccess.declName.baseName.text) {
-                return FloatingPointOperand(shape: .scalar, evidence: .direct)
-            }
-            return nil
+            return staticMemberOperand(memberAccess)
         }
 
         if let funcCall = expr.as(FunctionCallExprSyntax.self),
            let calledExpr = funcCall.calledExpression.as(DeclReferenceExprSyntax.self) {
-            let calleeName = calledExpr.baseName.text
-
-            // Conversion to a floating-point type: `Double(someValue)`.
-            if fpTypeNames.contains(calleeName) {
-                return FloatingPointOperand(shape: .scalar, evidence: .direct)
-            }
-
-            // A call to a function this file declares, whose return type is
-            // written out and unambiguous. Nothing else is resolved.
-            if let returnType = fileLocalReturnTypes[calleeName],
-               let shape = floatingPointShape(ofTypeText: returnType) {
-                return FloatingPointOperand(shape: shape, evidence: .inferred)
-            }
+            return callOperand(named: calledExpr.baseName.text)
         }
 
+        return nil
+    }
+
+    /// `Double.pi` and the other allowlisted static members of a floating-point type.
+    ///
+    /// Only the allowlisted static members are known to be the type itself.
+    /// `Double.dimension` is an `Int`, and syntax cannot tell.
+    private func staticMemberOperand(_ memberAccess: MemberAccessExprSyntax) -> FloatingPointOperand? {
+        if let base = memberAccess.base,
+           let baseRef = base.as(DeclReferenceExprSyntax.self),
+           fpTypeNames.contains(baseRef.baseName.text),
+           floatingPointStaticMembers.contains(memberAccess.declName.baseName.text) {
+            return FloatingPointOperand(shape: .scalar, evidence: .direct)
+        }
+        return nil
+    }
+
+    /// A call to a bare name that yields floating-point.
+    private func callOperand(named calleeName: String) -> FloatingPointOperand? {
+        // Conversion to a floating-point type: `Double(someValue)`.
+        if fpTypeNames.contains(calleeName) {
+            return FloatingPointOperand(shape: .scalar, evidence: .direct)
+        }
+
+        // A call to a function this file declares, whose return type is
+        // written out and unambiguous. Nothing else is resolved.
+        if let returnType = fileLocalReturnTypes[calleeName],
+           let shape = floatingPointShape(ofTypeText: returnType) {
+            return FloatingPointOperand(shape: shape, evidence: .inferred)
+        }
         return nil
     }
 

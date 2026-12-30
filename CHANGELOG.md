@@ -28,6 +28,13 @@
 
 ### Changed
 
+- **No function is over the cognitive-complexity threshold any more.** The complexity checker reported 201 functions
+  above 15 (`complexity.cognitive-threshold`), from `QualityGateCLI.run` at 136 and `IndexStorePass.runRecordingMarkers`
+  at 133 down. All 201 are now at or below 15 — split into phases, helpers, step functions and lookup tables — with
+  behaviour unchanged: no test changed except two test helpers that were themselves on the list, and all 6,304 tests
+  pass. The two copies of the iterative Tarjan walk in `RecursionAuditor` are now one shared implementation.
+  Nothing was suppressed and no function was left over.
+
 - **The companion repository is referenced as `project/`.** `project` is now a symlink to the sibling
   `quality-gate-swift-project`, ignored as `/project` (a symlink is a file to git, so the old `/project/` would not have
   matched it). `masterPlanPath` is `project/master_plan.md`, where it named `../project-companion/`, a directory that did

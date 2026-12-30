@@ -139,37 +139,8 @@ public struct GovernedWriteHandler: Sendable {
 
         // (d) Review policy: a governed override in a request that carries
         // no distinct second identity is held until one approves.
-        if let policy,
-           let governed = Self.firstGovernedOverride(in: request.operation, policy: policy) {
-            let submitter = identity.verifiedIdentity ?? identity.assertedOwner
-            do {
-                let disposition = try await reviews.submit(
-                    ruleId: governed.ruleId,
-                    justification: governed.justification,
-                    by: submitter,
-                    policy: policy,
-                    now: now)
-                if case .held(let review) = disposition {
-                    // Spool the artifact itself, byte-faithful, so approval
-                    // can land exactly what the writer submitted. A spool
-                    // failure downgrades the hold to a rejection — accepting
-                    // a governed write we could not preserve would be worse.
-                    if let heldOperations {
-                        do {
-                            try await heldOperations.hold(request.operation, forReview: review.id)
-                        } catch {
-                            Self.logger.error("Spooling a held operation failed: \(String(describing: error), privacy: .public)")
-                            return .rejected(reason: "held-operation spool failed: \(String(describing: error))")
-                        }
-                    }
-                    return .held(review)
-                }
-            } catch {
-                Self.logger.error(
-                    "Holding a governed override failed; rejecting rather than accepting unreviewed: \(String(describing: error), privacy: .public)")
-                return .rejected(
-                    reason: "review queue persistence failed: \(String(describing: error))")
-            }
+        if let outcome = await reviewOutcome(for: request, identity: identity, now: now) {
+            return outcome
         }
 
         // Validated and ungoverned (or policy-free): enqueue.
@@ -181,6 +152,45 @@ public struct GovernedWriteHandler: Sendable {
                 "Enqueue failed after validation: \(String(describing: error), privacy: .public)")
             return .rejected(reason: "write queue failed: \(String(describing: error))")
         }
+    }
+
+    /// Step (d): `nil` when the request carries no governed override (or the review
+    /// approved it at once), otherwise the hold or rejection to return.
+    private func reviewOutcome(
+        for request: WriteRequest, identity: IdentityEnvelope, now: Date
+    ) async -> WriteOutcome? {
+        guard let policy,
+              let governed = Self.firstGovernedOverride(in: request.operation, policy: policy) else { return nil }
+        let submitter = identity.verifiedIdentity ?? identity.assertedOwner
+        do {
+            let disposition = try await reviews.submit(
+                ruleId: governed.ruleId,
+                justification: governed.justification,
+                by: submitter,
+                policy: policy,
+                now: now)
+            guard case .held(let review) = disposition else { return nil }
+            return await spoolHeld(request.operation, review: review)
+        } catch {
+            Self.logger.error(
+                "Holding a governed override failed; rejecting rather than accepting unreviewed: \(String(describing: error), privacy: .public)")
+            return .rejected(
+                reason: "review queue persistence failed: \(String(describing: error))")
+        }
+    }
+
+    /// Spools the held artifact itself, byte-faithful, so approval can land exactly
+    /// what the writer submitted. A spool failure downgrades the hold to a rejection —
+    /// accepting a governed write we could not preserve would be worse.
+    private func spoolHeld(_ operation: CorpusWriteOperation, review: PendingReview) async -> WriteOutcome {
+        guard let heldOperations else { return .held(review) }
+        do {
+            try await heldOperations.hold(operation, forReview: review.id)
+        } catch {
+            Self.logger.error("Spooling a held operation failed: \(String(describing: error), privacy: .public)")
+            return .rejected(reason: "held-operation spool failed: \(String(describing: error))")
+        }
+        return .held(review)
     }
 
     /// The post-approval path: lands an operation whose review a distinct
