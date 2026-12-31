@@ -57,11 +57,12 @@ build/
 # .git appears under development-guidelines/, something re-cloned it in place and this
 # repository has a nested repository again.
 #
-# `/project` has no trailing slash because `project` is a symlink to the sibling, and git
-# treats a symlink as a file: `/project/` matches only a directory and would leave the link
+# Neither line has a trailing slash because either path may be a symlink (`project` to the
+# sibling companion, `development-guidelines` to the machine's managed copy), and git treats
+# a symlink as a file: `/project/` matches only a directory and would leave the link
 # untracked, one `git add .` from being committed.
 /project
-/development-guidelines/
+/development-guidelines
 /.claude/skills/
 
 # Python bytecode from scripts/benchmarks/
