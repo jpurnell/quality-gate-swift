@@ -115,9 +115,10 @@ public enum MasterPlanParser {
                 continue
             }
 
-            // Exit on next top-level section
+            // Exit on next top-level section. The phase in progress is saved once, after the
+            // loop: saving it here as well recorded the last phase twice whenever another
+            // section followed the roadmap, and a stale CURRENT phase was reported twice.
             if inRoadmap && trimmed.hasPrefix("## ") && !trimmed.contains("Roadmap") {
-                appendPhase(currentPhase, to: &phases)
                 break
             }
 

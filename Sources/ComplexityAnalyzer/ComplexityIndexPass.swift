@@ -89,13 +89,31 @@ public enum ComplexityIndexPass: Sendable {
         )
     }
 
+    // MARK: - Caller keys
+
+    /// The `callerUSR` an edge carries to name `record` as its caller:
+    /// `Module.function@path:startLine`.
+    ///
+    /// The file and line are what make it one function. `Module.function` alone names every
+    /// overload and every `visit(_:)` override in a module at once, and keying edges that way
+    /// handed one function's cross-module calls to all of its namesakes.
+    public static func callerKey(for record: FunctionComplexityRecord) -> String {
+        "\(legacyCallerKey(for: record))@\(record.filePath):\(record.startLine)"
+    }
+
+    /// `Module.function` — the key edges carried before ``callerKey(for:)``. Still accepted,
+    /// for edges built by hand, but it cannot tell same-named functions apart.
+    public static func legacyCallerKey(for record: FunctionComplexityRecord) -> String {
+        "\(record.moduleName).\(record.functionName)"
+    }
+
     // MARK: - Pure analysis
 
     /// Computes amplified cognitive complexity for each function and emits diagnostics.
     ///
-    /// For each function record, sums the callee cognitive complexities from
-    /// cross-module edges. Calls inside loops multiply the callee cost by a
-    /// loop amplification factor. When the amplified score exceeds
+    /// For each function record, adds the costliest straight-line cross-module
+    /// callee and three times each callee called inside a loop (see
+    /// ``computeAmplifiedComplexity(localComplexity:edges:complexityMap:maxDepth:visited:)``). When the amplified score exceeds
     /// `amplifiedThreshold` but the local score does not exceed the base
     /// threshold, a `complexity.cross-module-amplification` warning is emitted.
     ///
@@ -131,11 +149,7 @@ public enum ComplexityIndexPass: Sendable {
         var diagnostics: [Diagnostic] = []
 
         for record in records {
-            // Collect edges for this specific record using callerUSR.
-            // The caller is responsible for keying callerUSR consistently
-            // as "moduleName.functionName" when real USRs are unavailable.
-            let callerKey = "\(record.moduleName).\(record.functionName)"
-            let recordEdges = edgesByCallerUSR[callerKey] ?? []
+            let recordEdges = callerEdges(for: record, in: edgesByCallerUSR)
 
             guard !recordEdges.isEmpty else {
                 updatedRecords.append(record)
@@ -150,12 +164,13 @@ public enum ComplexityIndexPass: Sendable {
                 visited: []
             )
 
+            let contributing = contributions(of: recordEdges, complexityMap: complexityByUSR, visited: [])
             var newBasis = record.complexityBasis
-            for edge in recordEdges {
+            for contribution in contributing {
                 newBasis.append(.crossModuleCognitiveAmplification(
-                    callee: edge.calleeName,
-                    module: edge.calleeModule,
-                    calleeCost: edge.calleeCognitiveComplexity
+                    callee: contribution.edge.calleeName,
+                    module: contribution.edge.calleeModule,
+                    calleeCost: contribution.cost
                 ))
             }
 
@@ -182,9 +197,7 @@ public enum ComplexityIndexPass: Sendable {
             let amplifiedExceedsThreshold = amplifiedComplexity > amplifiedThreshold
 
             if amplifiedExceedsThreshold && !localExceedsThreshold {
-                let calleeDetails = recordEdges.map { edge in
-                    "\(edge.calleeModule).\(edge.calleeName) (cognitive: \(edge.calleeCognitiveComplexity))"
-                }.joined(separator: ", ")
+                let calleeDetails = contributing.map(\.label).joined(separator: ", ")
 
                 diagnostics.append(Diagnostic(
                     severity: .warning,
@@ -200,12 +213,20 @@ public enum ComplexityIndexPass: Sendable {
         return Output(records: updatedRecords, diagnostics: diagnostics)
     }
 
+    /// The edges keyed to `record` exactly, else those carrying its legacy module-and-name key.
+    private static func callerEdges(
+        for record: FunctionComplexityRecord, in edgesByCallerUSR: [String: [CrossModuleCallEdge]]
+    ) -> [CrossModuleCallEdge] {
+        edgesByCallerUSR[callerKey(for: record)] ?? edgesByCallerUSR[legacyCallerKey(for: record)] ?? []
+    }
+
     /// Computes the amplified cognitive complexity for a single function.
     ///
-    /// Adds the callee cognitive complexity for each cross-module edge.
-    /// Calls inside loops apply a 3x multiplier to the callee cost to
-    /// reflect the cognitive burden of understanding loop-embedded
-    /// cross-module behavior.
+    /// The function's own complexity, plus its costliest straight-line cross-module callee,
+    /// plus three times each callee it calls inside a loop. A reader takes sequential steps
+    /// one at a time and must hold the hardest of them, not their total; a call inside a
+    /// loop is repeated work defined elsewhere, and each one is its own hidden cost.
+    /// The reasoning is in `project/plans/proposals/CrossModuleAmplificationScore.md`.
     ///
     /// - Parameters:
     ///   - localComplexity: The function's own cognitive complexity.
@@ -222,22 +243,70 @@ public enum ComplexityIndexPass: Sendable {
         visited: Set<String>
     ) -> Int {
         guard maxDepth > 0 else { return localComplexity }
+        let contributions = contributions(of: edges, complexityMap: complexityMap, visited: visited)
+        return contributions.reduce(localComplexity) { $0 + $1.weightedCost }
+    }
 
-        var total = localComplexity
-        for edge in edges {
-            guard !visited.contains(edge.calleeUSR) else { continue }
+    /// A callee's share of an amplified score.
+    struct Contribution: Sendable {
+        /// The call edge, one per distinct callee.
+        let edge: CrossModuleCallEdge
+        /// The callee's cognitive complexity.
+        let cost: Int
 
-            let calleeCost = complexityMap[edge.calleeUSR] ?? edge.calleeCognitiveComplexity
+        /// Loop multiplier applied to a callee called inside a loop.
+        static let loopFactor = 3
+
+        /// What the callee adds: three times its cost inside a loop, its cost otherwise.
+        var weightedCost: Int { edge.insideLoop ? cost * Self.loopFactor : cost }
+
+        /// The callee as a warning names it.
+        var label: String {
+            let name = "\(edge.calleeModule).\(edge.calleeName)"
+            return edge.insideLoop
+                ? "\(name) in a loop (cognitive: \(cost) × \(Self.loopFactor))"
+                : "\(name) (cognitive: \(cost))"
+        }
+    }
+
+    /// The callees that make a function's amplified score: every distinct loop callee, and
+    /// the costliest straight-line one (the first, on a tie). Callees already visited are skipped.
+    static func contributions(
+        of edges: [CrossModuleCallEdge], complexityMap: [String: Int], visited: Set<String>
+    ) -> [Contribution] {
+        var loopCallees: [Contribution] = []
+        var costliestStep: Contribution?
+        for edge in distinctCallees(edges) where !visited.contains(edge.calleeUSR) {
+            let contribution = Contribution(
+                edge: edge, cost: complexityMap[edge.calleeUSR] ?? edge.calleeCognitiveComplexity)
             if edge.insideLoop {
-                // Loop amplification: callee cost is tripled to reflect
-                // the cognitive burden of understanding repeated cross-module calls.
-                total += calleeCost * 3
-            } else {
-                total += calleeCost
+                loopCallees.append(contribution)
+            } else if contribution.cost > (costliestStep?.cost ?? -1) {
+                costliestStep = contribution
             }
         }
+        return (costliestStep.map { [$0] } ?? []) + loopCallees
+    }
 
-        return total
+    /// One edge per callee, in first-call order: a reader learns a function once, however often the caller
+    /// calls it. The kept edge is inside a loop when any call to that callee is.
+    ///
+    /// Each call site used to add the callee's whole cost again, so a command that rendered its report on two
+    /// paths was charged for `render` twice — 16 for a function of 8.
+    static func distinctCallees(_ edges: [CrossModuleCallEdge]) -> [CrossModuleCallEdge] {
+        var order: [String] = []
+        var byCallee: [String: CrossModuleCallEdge] = [:]
+        for edge in edges {
+            guard let seen = byCallee[edge.calleeUSR] else {
+                order.append(edge.calleeUSR)
+                byCallee[edge.calleeUSR] = edge
+                continue
+            }
+            if edge.insideLoop && !seen.insideLoop {
+                byCallee[edge.calleeUSR] = edge
+            }
+        }
+        return order.compactMap { byCallee[$0] }
     }
 
     // MARK: - Graceful degradation

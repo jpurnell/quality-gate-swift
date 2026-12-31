@@ -309,10 +309,17 @@ struct ToolRunTests {
 
     // MARK: - A real process, a real budget
 
-    /// The one place a process must outlive a budget. 0.5 s is the smallest budget found
-    /// reliable here: `/bin/sleep` needs only to have been spawned before the deadline, and it
-    /// dies on the kernel's SIGTERM at once, so the run ends within a moment of the budget
-    /// however loaded the machine is.
+    /// The one place a process must outlive a budget, and the only test that a live launcher keeps
+    /// what a killed process printed (the rendering itself is covered above with canned output).
+    ///
+    /// The budget has to cover `sh` being spawned **and** printing its line, which is scheduling,
+    /// not code. It was 0.5 s, on the claim that this held "however loaded the machine is"; it did
+    /// not. On 2026-12-30 a mutation baseline at `nice -n 15` on a 12-core x86_64 host (load 5.4,
+    /// the suite running in parallel) stopped `sh` before it printed, the report correctly said
+    /// "the tool had printed nothing", this test failed, and the red baseline stopped the whole
+    /// module's mutation run. 5 s is ten times that budget: the sleep is 30 s, so the process still
+    /// outlives it, and the run still ends at the deadline because the kernel's SIGTERM kills
+    /// `/bin/sleep` at once. Parallel tests absorb the extra seconds.
     @Test("A real process that outlives a real budget is reported as an expiry, with its output")
     func realProcessExpires() throws {
         let run = try ToolLauncher.live.run(ToolLauncher.Request(
@@ -321,13 +328,13 @@ struct ToolRunTests {
             arguments: ["-c", "echo started; exec /bin/sleep 30"],
             directory: nil,
             environment: nil,
-            budget: CheckerBudget.Allowance(checkerId: "fixture", seconds: 0.5, source: .configured)))
+            budget: CheckerBudget.Allowance(checkerId: "fixture", seconds: 5, source: .configured)))
 
         #expect(run.expired)
         #expect(run.exitCode == 124)
         let diagnostic = run.expiryDiagnostic()
         #expect(diagnostic.ruleId == "fixture-timeout")
-        #expect(diagnostic.message.contains("  budget:  0.5s — set by `budgets.fixture` in .quality-gate.yml\n"))
+        #expect(diagnostic.message.contains("  budget:  5s — set by `budgets.fixture` in .quality-gate.yml\n"))
         #expect(diagnostic.message.hasSuffix("  last 1 line of output:\n    | started"))
     }
 }

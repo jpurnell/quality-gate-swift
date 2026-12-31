@@ -108,6 +108,11 @@ struct IndexStorePass {
         var copies: DeclarationCopies
         let sharedSources: Set<String>?
 
+        /// Every symbol each file's index answer names, aligned with `swiftFiles`. Pass 1
+        /// fills it and Pass 3 reads it, so the per-file query and copy search run once.
+        var symbolsByFile: [[Symbol]] = []
+        /// Reference lines of a symbol, grouped by canonical file, fetched once per USR.
+        var referenceLinesByUSR: [String: [String: [Int]]] = [:]
         var defs: [String: DefRecord] = [:]
         var siteOf: [String: String] = [:]
         var usrsAt: [String: [String]] = [:]
@@ -167,8 +172,9 @@ struct IndexStorePass {
 
         /// Pass 1: collects every checkable definition keyed by USR.
         func collectDefinitions() {
-            for (idx, file) in swiftFiles.enumerated() {
-                for symbol in allSymbols(at: idx, file)
+            symbolsByFile = swiftFiles.indices.map { allSymbols(at: $0, swiftFiles[$0]) }
+            for (file, symbols) in zip(swiftFiles, symbolsByFile) {
+                for symbol in symbols
                 where IndexStorePass.isCheckable(symbol) && defs[symbol.usr] == nil {
                     if let record = definitionRecord(of: symbol, in: file) {
                         defs[symbol.usr] = record
@@ -280,22 +286,33 @@ struct IndexStorePass {
         /// callees to roots directly.
         func buildEdges() {
             let sitesByLocation = sitesByDefinitionLocation()
-            for (idx, file) in swiftFiles.enumerated() {
-                for symbol in allSymbols(at: idx, file) {
-                    let occs = db.occurrences(
-                        ofUSR: symbol.usr,
-                        roles: [.reference, .call, .read, .write]
-                    )
-                    // A callee that is not a checkable definition has no site and no outgoing
-                    // edges, so it contributes nothing to the walk.
+            for (file, symbols) in zip(swiftFiles, symbolsByFile) {
+                // A callee that is not a checkable definition has no site and no outgoing
+                // edges, so it contributes nothing to the walk — and is not worth a query.
+                for symbol in symbols {
                     guard let calleeSite = siteOf[symbol.usr] else { continue }
-                    for occ in occs where canonicalize(occ.location.path) == file {
+                    for refLine in referenceLines(of: symbol.usr)[file] ?? [] {
                         addEdges(
                             toSite: calleeSite, usr: symbol.usr, file: file,
-                            refLine: occ.location.line, sitesByLocation: sitesByLocation)
+                            refLine: refLine, sitesByLocation: sitesByLocation)
                     }
                 }
             }
+        }
+
+        /// The lines that reference `usr`, grouped by canonical file.
+        ///
+        /// A symbol is named by every file that mentions it, and the index answers for the
+        /// whole project at once, so the answer is fetched once and kept rather than fetched
+        /// again for each file and filtered down to it.
+        private func referenceLines(of usr: String) -> [String: [Int]] {
+            if let cached = referenceLinesByUSR[usr] { return cached }
+            var byFile: [String: [Int]] = [:]
+            for occ in db.occurrences(ofUSR: usr, roles: [.reference, .call, .read, .write]) {
+                byFile[canonicalize(occ.location.path), default: []].append(occ.location.line)
+            }
+            referenceLinesByUSR[usr] = byFile
+            return byFile
         }
 
         /// (file, defLine) → declaration sites — used to map an enclosing-decl name line back

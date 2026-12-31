@@ -39,8 +39,8 @@ call something expensive in another target. When no index exists the pass says s
 | `complexity.repeated-linear-search` | note | The same collection searched linearly, repeatedly |
 | `complexity.sort-in-loop` | note | A sort inside a loop |
 | `complexity.quadratic-string-concat` | note | String accumulation that reallocates per iteration |
-| `complexity.call-graph-amplification` | note | A cheap-looking function calling an expensive one inside a loop |
-| `complexity.cross-module-amplification` | warning | Cognitive complexity above the amplified threshold (default 30) once cross-module callees are counted |
+| `complexity.call-graph-amplification` | note | A cheap-looking function handing the same collection, every iteration, to a callee that walks it |
+| `complexity.cross-module-amplification` | warning | Cognitive complexity above the amplified threshold (default 30) once the costliest cross-module callee, and three times each one called in a loop, are added |
 | `complexity.index-pass.skipped` | note | No index store, so cross-module analysis did not run |
 
 ### Cognitive complexity, specifically

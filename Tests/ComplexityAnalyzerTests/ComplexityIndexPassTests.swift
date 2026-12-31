@@ -383,8 +383,8 @@ struct ComplexityIndexPassTests {
 
     // MARK: - Multiple edges from same caller
 
-    @Test("Multiple cross-module edges accumulate complexity")
-    func multipleEdgesAccumulate() {
+    @Test("Straight-line callees contribute their costliest, not their sum")
+    func straightLineCalleesContributeTheirMax() {
         let edge1 = makeEdge(
             calleeUSR: "s:7ModuleB4funcyyF",
             calleeName: "func1",
@@ -408,6 +408,165 @@ struct ComplexityIndexPassTests {
             visited: []
         )
 
-        #expect(amplified == 23) // 5 + 10 + 8
+        #expect(amplified == 15) // 5 + max(10, 8)
+    }
+
+    // MARK: - Same-named functions in one module
+
+    /// A module full of `visit(_:)` overrides is the ordinary case for a SwiftSyntax checker.
+    /// Keying edges by "module.name" handed one override's cross-module calls to all of them.
+    @Test("An edge keyed to one record does not amplify a same-named sibling")
+    func sameNamedSiblingIsNotAmplified() {
+        let first = makeRecord(functionName: "visit", filePath: "Sources/ModuleA/A.swift", startLine: 10)
+        let second = makeRecord(functionName: "visit", filePath: "Sources/ModuleA/A.swift", startLine: 40)
+        let edge = makeEdge(callerUSR: ComplexityIndexPass.callerKey(for: first), calleeCognitiveComplexity: 20)
+
+        let output = ComplexityIndexPass.amplify(
+            records: [first, second],
+            edges: [edge],
+            cognitiveThreshold: 15,
+            amplifiedThreshold: 25,
+            moduleThresholds: [:],
+            maxDepth: 1
+        )
+
+        #expect(output.records[0].amplifiedCognitiveComplexity == 30)
+        #expect(output.records[1].amplifiedCognitiveComplexity == nil)
+        #expect(output.diagnostics.map(\.lineNumber) == [10])
+    }
+
+    @Test("Caller keys distinguish records by file and line")
+    func callerKeysAreRecordSpecific() {
+        let first = makeRecord(functionName: "visit", filePath: "Sources/ModuleA/A.swift", startLine: 10)
+        let second = makeRecord(functionName: "visit", filePath: "Sources/ModuleA/A.swift", startLine: 40)
+        #expect(ComplexityIndexPass.callerKey(for: first) == "ModuleA.visit@Sources/ModuleA/A.swift:10")
+        #expect(ComplexityIndexPass.callerKey(for: first) != ComplexityIndexPass.callerKey(for: second))
+    }
+
+    // MARK: - A callee is understood once, however often it is called
+
+    @Test("A callee called twice adds its complexity once")
+    func repeatedCalleeCountsOnce() {
+        let first = makeEdge(calleeCognitiveComplexity: 8, line: 5)
+        let second = makeEdge(calleeCognitiveComplexity: 8, line: 9)
+
+        let amplified = ComplexityIndexPass.computeAmplifiedComplexity(
+            localComplexity: 10, edges: [first, second], complexityMap: [:], maxDepth: 1, visited: [])
+
+        #expect(amplified == 18) // 10 + 8, not 10 + 8 + 8
+    }
+
+    @Test("A callee called both in and out of a loop counts once, at its loop cost")
+    func repeatedCalleeTakesLoopCost() {
+        let outside = makeEdge(calleeCognitiveComplexity: 4, insideLoop: false, line: 5)
+        let inside = makeEdge(calleeCognitiveComplexity: 4, insideLoop: true, line: 9)
+
+        let amplified = ComplexityIndexPass.computeAmplifiedComplexity(
+            localComplexity: 10, edges: [outside, inside], complexityMap: [:], maxDepth: 1, visited: [])
+
+        #expect(amplified == 22) // 10 + 4 × 3, once
+    }
+
+    @Test("Distinct callees with the same name in different modules each count")
+    func sameNameDifferentCalleesBothCount() {
+        let one = makeEdge(calleeUSR: "ModuleB.render", calleeCognitiveComplexity: 8, insideLoop: true, line: 5)
+        let other = makeEdge(
+            calleeUSR: "ModuleC.render", calleeModule: "ModuleC", calleeCognitiveComplexity: 3,
+            insideLoop: true, line: 9)
+
+        let amplified = ComplexityIndexPass.computeAmplifiedComplexity(
+            localComplexity: 10, edges: [one, other], complexityMap: [:], maxDepth: 1, visited: [])
+
+        #expect(amplified == 43) // 10 + 8 × 3 + 3 × 3
+    }
+
+    // MARK: - Sequential steps are read one at a time
+
+    /// `Release.run` as it stood on 2026-12-31: local 7, nine library steps called once each.
+    /// Summed, it scored 59 and warned; a reader holds the hardest step, which is 15.
+    @Test("An orchestrator of sequential steps scores its hardest step, and does not warn")
+    func orchestratorScoresItsHardestStep() {
+        let record = makeRecord(cognitiveComplexity: 7)
+        let costs = [0, 3, 8, 7, 9, 2, 3, 5, 15]
+        let edges = costs.enumerated().map { index, cost in
+            makeEdge(calleeUSR: "ModuleB.step\(index)", calleeName: "step\(index)",
+                     calleeCognitiveComplexity: cost, line: 5 + index)
+        }
+
+        let output = ComplexityIndexPass.amplify(
+            records: [record], edges: edges, cognitiveThreshold: 15, amplifiedThreshold: 30,
+            moduleThresholds: [:], maxDepth: 1)
+
+        #expect(output.records[0].amplifiedCognitiveComplexity == 22) // 7 + 15
+        #expect(output.diagnostics.isEmpty)
+    }
+
+    @Test("Loop callees add up at three times their cost, on top of the costliest straight-line callee")
+    func loopCalleesSumOnTopOfCostliestStep() {
+        let edges = [
+            makeEdge(calleeUSR: "ModuleB.a", calleeCognitiveComplexity: 10, line: 5),
+            makeEdge(calleeUSR: "ModuleB.b", calleeCognitiveComplexity: 8, line: 6),
+            makeEdge(calleeUSR: "ModuleB.c", calleeCognitiveComplexity: 4, insideLoop: true, line: 7),
+            makeEdge(calleeUSR: "ModuleB.d", calleeCognitiveComplexity: 2, insideLoop: true, line: 8),
+        ]
+
+        let amplified = ComplexityIndexPass.computeAmplifiedComplexity(
+            localComplexity: 5, edges: edges, complexityMap: [:], maxDepth: 1, visited: [])
+
+        #expect(amplified == 33) // 5 + 10 + 4 × 3 + 2 × 3
+    }
+
+    @Test("A callee called in a loop is not also the costliest straight-line step")
+    func loopCalleeIsNotAlsoAStraightLineStep() {
+        let edges = [
+            makeEdge(calleeUSR: "ModuleB.big", calleeCognitiveComplexity: 9, insideLoop: false, line: 5),
+            makeEdge(calleeUSR: "ModuleB.big", calleeCognitiveComplexity: 9, insideLoop: true, line: 9),
+            makeEdge(calleeUSR: "ModuleB.small", calleeCognitiveComplexity: 2, line: 12),
+        ]
+
+        let amplified = ComplexityIndexPass.computeAmplifiedComplexity(
+            localComplexity: 4, edges: edges, complexityMap: [:], maxDepth: 1, visited: [])
+
+        #expect(amplified == 33) // 4 + 9 × 3 + 2, not 4 + 9 × 3 + 9
+    }
+
+    @Test("The warning names the callees that made its score, and no others")
+    func warningNamesOnlyContributingCallees() {
+        let record = makeRecord(cognitiveComplexity: 10)
+        let edges = [
+            makeEdge(calleeUSR: "ModuleB.heavy", calleeName: "heavy", calleeCognitiveComplexity: 14, line: 5),
+            makeEdge(calleeUSR: "ModuleB.light", calleeName: "light", calleeCognitiveComplexity: 6, line: 6),
+            makeEdge(calleeUSR: "ModuleC.each", calleeName: "each", calleeModule: "ModuleC",
+                     calleeCognitiveComplexity: 3, insideLoop: true, line: 7),
+        ]
+
+        let output = ComplexityIndexPass.amplify(
+            records: [record], edges: edges, cognitiveThreshold: 15, amplifiedThreshold: 30,
+            moduleThresholds: [:], maxDepth: 1)
+
+        let message = output.diagnostics.first?.message ?? ""
+        #expect(output.diagnostics.count == 1)
+        #expect(message.contains("amplified cognitive complexity 33")) // 10 + 14 + 3 × 3
+        #expect(message.contains("ModuleB.heavy (cognitive: 14)"))
+        #expect(message.contains("ModuleC.each in a loop (cognitive: 3 × 3)"))
+        #expect(!message.contains("ModuleB.light"))
+    }
+
+    @Test("The warning names each callee once")
+    func warningListsEachCalleeOnce() {
+        let record = makeRecord(cognitiveComplexity: 10)
+        let edges = [
+            makeEdge(calleeCognitiveComplexity: 25, line: 5),
+            makeEdge(calleeCognitiveComplexity: 25, line: 9),
+        ]
+
+        let output = ComplexityIndexPass.amplify(
+            records: [record], edges: edges, cognitiveThreshold: 15, amplifiedThreshold: 30,
+            moduleThresholds: [:], maxDepth: 1)
+
+        #expect(output.diagnostics.count == 1)
+        let message = output.diagnostics.first?.message ?? ""
+        #expect(message.contains("amplified cognitive complexity 35"))
+        #expect(message.components(separatedBy: "ModuleB.heavyFunc").count == 2) // named exactly once
     }
 }

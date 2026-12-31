@@ -219,13 +219,26 @@ public struct CallEdge: Sendable, Codable, Equatable {
     public let insideLoop: Bool
     /// Source line of the call site.
     public let line: Int
+    /// Whether the callee's cost multiplies the loop's: the call hands the callee, on every
+    /// iteration, the same collection the callee iterates. A call inside a loop that passes
+    /// each element in turn is `insideLoop` but does not scale with it.
+    public let scalesWithLoop: Bool
 
     /// Creates a call edge.
-    public init(caller: String, callee: String, insideLoop: Bool, line: Int) {
+    ///
+    /// - Parameters:
+    ///   - caller: Name of the calling function.
+    ///   - callee: Name of the called function.
+    ///   - insideLoop: Whether the call occurs inside a loop in the caller.
+    ///   - line: Source line of the call site.
+    ///   - scalesWithLoop: Defaults to `insideLoop`, the rule before the distinction
+    ///     existed, so a hand-built edge keeps its old meaning.
+    public init(caller: String, callee: String, insideLoop: Bool, line: Int, scalesWithLoop: Bool? = nil) {
         self.caller = caller
         self.callee = callee
         self.insideLoop = insideLoop
         self.line = line
+        self.scalesWithLoop = scalesWithLoop ?? insideLoop
     }
 }
 

@@ -62,6 +62,25 @@ struct CrossModuleTests {
         #expect(flagged(result, name: "deadCase"))
     }
 
+    @Test("Reports exactly the fixture's dead declarations, at their sites")
+    func reportsExactFindingSet() async throws {
+        let result = try await auditFixture()
+        // Pinned whole, not symbol by symbol: a change to how the call graph is built must
+        // leave every finding — and its line — where it was, and add none.
+        let findings = result.diagnostics
+            .filter { $0.ruleId == Self.ruleId }
+            .map { d in
+                "\(URL(fileURLWithPath: d.filePath ?? "").lastPathComponent):\(d.lineNumber ?? 0) \(d.message)"
+            }
+        #expect(findings.sorted() == [
+            "Chains.swift:6 Symbol 'deadChainA()' is unreachable from any entry point.",
+            "Internals.swift:2 Symbol 'deadInternal()' is unreachable from any entry point.",
+            "Status.swift:3 Symbol 'deadCase' is unreachable from any entry point.",
+            "SwiftUIPatterns.swift:113 Symbol 'deadNearSwiftUI()' is unreachable from any entry point.",
+            "main.swift:10 Symbol 'deadInExe()' is unreachable from any entry point.",
+        ])
+    }
+
     // MARK: - Negative cases (must NOT be flagged)
 
     @Test("Does not flag cross-module-referenced internal function")

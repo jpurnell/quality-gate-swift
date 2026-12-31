@@ -162,6 +162,54 @@ struct MasterPlanParserTests {
         #expect(phases.count == 3)
     }
 
+    @Test("Records the last phase once when another section follows the roadmap")
+    func lastPhaseRecordedOnceBeforeFollowingSection() {
+        let content = """
+        ## Roadmap
+
+        ### Phase 1: Foundation (COMPLETE)
+        - [x] Core module
+
+        ### Phase 2: Checkers (CURRENT)
+        - [x] Safety
+        - [ ] Docs
+
+        ## Appendix
+        - [ ] Not a phase item
+        """
+
+        let phases = MasterPlanParser.parseRoadmapPhases(from: content)
+        #expect(phases.map(\.name) == ["Phase 1: Foundation", "Phase 2: Checkers"])
+        #expect(phases.last?.items.count == 2)
+    }
+
+    @Test("A stale final phase is reported once when another section follows the roadmap")
+    func staleFinalPhaseReportedOnce() {
+        let content = """
+        ## Roadmap
+
+        ### Phase 1: Foundation (COMPLETE)
+        - [x] Core module
+
+        ### Phase 2: Checkers (CURRENT)
+        - [x] Safety
+        - [x] Docs
+
+        ## Notes
+        Nothing here.
+        """
+
+        let phases = MasterPlanParser.parseRoadmapPhases(from: content)
+        let diags = StatusValidator.validate(
+            documented: [], actual: [:],
+            phases: phases, lastUpdated: nil,
+            masterPlanPath: "MP.md", configuration: StatusAuditorConfig()
+        )
+        let stale = diags.filter { $0.ruleId == "status.roadmap-phase-stale" }
+        #expect(stale.count == 1)
+        #expect(stale.first?.lineNumber == 6)
+    }
+
     // MARK: - Last Updated Parsing
 
     @Test("Parses Last Updated date")

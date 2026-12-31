@@ -66,7 +66,8 @@ struct StandardOutputStream: TextOutputStream {
 }
 
 /// Quality Gate CLI - Automated quality checks for Swift projects.
-@main
+///
+/// Started by ``QualityGateEntry``, which settles the toolchain first.
 struct QualityGateCLI: AsyncParsableCommand {
     private static let logger = Logger(subsystem: "com.quality-gate", category: "QualityGateCLI")
 
@@ -74,7 +75,7 @@ struct QualityGateCLI: AsyncParsableCommand {
         commandName: "quality-gate",
         abstract: "Run automated quality checks on a Swift project.",
         version: "3.17.0",
-        subcommands: [Calibrate.self, TelemetryPush.self, GeneratePulse.self, GenerateNarrative.self, Dashboard.self, GenerateManifest.self, MigrateCorpusIdentity.self, ReindexCorpus.self, Doctor.self, BuildInfo.self, ConfigCommand.self, Orient.self, CICommand.self, Adopt.self, ImportSwiftLint.self, ReVerify.self, RelativizeBaseline.self, CorpusdToken.self, Compliance.self, StandardsWatchCommand.self, Clean.self, Release.self, AdvisoriesCommand.self, Soak.self, Disclosure.self, MutationCommand.self]
+        subcommands: [Calibrate.self, Warm.self, TelemetryPush.self, GeneratePulse.self, GenerateNarrative.self, Dashboard.self, GenerateManifest.self, MigrateCorpusIdentity.self, ReindexCorpus.self, Doctor.self, BuildInfo.self, ConfigCommand.self, Orient.self, CICommand.self, Adopt.self, ImportSwiftLint.self, ReVerify.self, RelativizeBaseline.self, CorpusdToken.self, Compliance.self, StandardsWatchCommand.self, Clean.self, Release.self, AdvisoriesCommand.self, Soak.self, Disclosure.self, MutationCommand.self]
     )
 
     @Option(name: .shortAndLong, help: "Output format (terminal, json, sarif, xcode)")

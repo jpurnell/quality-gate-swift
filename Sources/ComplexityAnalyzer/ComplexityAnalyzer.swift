@@ -58,7 +58,7 @@ public struct ComplexityAnalyzer: QualityChecker, Sendable {
     public func check(configuration: Configuration) async throws -> CheckResult {
         let startTime = ContinuousClock.now
         let threshold = configuration.complexity.cognitiveThreshold
-        var records = scanProject(configuration: configuration)
+        let records = scanProject(configuration: configuration)
 
         var diagnostics = thresholdDiagnostics(records, threshold: threshold, configuration: configuration)
         for record in records {
@@ -77,9 +77,7 @@ public struct ComplexityAnalyzer: QualityChecker, Sendable {
                     amplifiedCognitiveThreshold: configuration.complexity.amplifiedCognitiveThreshold,
                     moduleThresholds: configuration.complexity.moduleThresholds
                 )
-                let output = ComplexityIndexPass.run(inputs: inputs)
-                records = output.records
-                diagnostics.append(contentsOf: output.diagnostics)
+                diagnostics.append(contentsOf: ComplexityIndexPass.run(inputs: inputs).diagnostics)
             } catch {
                 Self.logger.warning("Complexity index pass failed: \(error.localizedDescription, privacy: .public)")
                 diagnostics.append(ComplexityIndexPass.unavailableNote())
@@ -357,134 +355,197 @@ public struct ComplexityAnalyzer: QualityChecker, Sendable {
 
         let session = try await SharedIndexStore.session(storePath: located.url, libPath: libPath)
         let swiftFiles = SourceWalker.swiftFiles(under: kind.rootURL, excludePatterns: configuration.excludePatterns)
+        return Self.crossModuleEdges(records: records, swiftFiles: swiftFiles, session: session)
+    }
 
-        // Build a complexity lookup keyed by "moduleName.functionName" from Pass 1 records.
+    /// The cross-module call edges for `records`, each attributed to the function whose body
+    /// holds the call site.
+    ///
+    /// ## What this replaced
+    ///
+    /// The previous resolution matched a record to the index by `symbol.name == functionName`.
+    /// The index names a Swift function with its labels — `heavy(_:)`, not `heavy` — so that
+    /// match never succeeded, no record ever had a caller USR, and Pass 2 returned no edges on
+    /// any project. Had it matched, it would have been wrong twice over: it queried every
+    /// callable symbol's call sites once *per record* (records × symbols index queries, plus a
+    /// `findReferences` whose result was discarded), and it attached each call to every
+    /// function in the calling module rather than to the one that makes it.
+    ///
+    /// Now the index is read once per file — the callables each file defines and the calls it
+    /// makes — and each call site is placed in the innermost Pass 1 record whose line span
+    /// contains it.
+    ///
+    /// - Parameters:
+    ///   - records: Pass 1 records; their file paths and line spans locate call sites.
+    ///   - swiftFiles: The files whose symbols are candidate callees.
+    ///   - session: An open index session.
+    /// - Returns: Edges sorted by caller key, then call-site line, then callee. Two calls to one
+    ///   callee on one line are two edges, as they always were.
+    static func crossModuleEdges(
+        records: [FunctionComplexityRecord],
+        swiftFiles: [String],
+        session: IndexStoreSession
+    ) -> [CrossModuleCallEdge] {
         var complexityByKey: [String: Int] = [:]
         for record in records {
-            let key = "\(record.moduleName).\(record.functionName)"
-            complexityByKey[key] = record.cognitiveComplexity
+            complexityByKey["\(record.moduleName).\(record.functionName)"] = record.cognitiveComplexity
         }
-
-        let symbolsByName = callableSymbolsByName(in: swiftFiles, session: session)
-
-        // For each record, find call edges that cross module boundaries by
-        // querying the index for references (calls) to symbols in other modules.
+        var locator = CallSiteLocator(records: records)
+        let index = scanIndex(swiftFiles, session: session)
         var edges: [CrossModuleCallEdge] = []
-        for record in records {
-            edges.append(contentsOf: crossModuleEdges(
-                from: record, symbolsByName: symbolsByName, complexityByKey: complexityByKey, session: session))
+        for call in index.calls {
+            guard let callee = index.callables[call.calleeUSR],
+                  let caller = locator.caller(at: call.filePath, line: call.line, outside: callee.moduleName)
+            else { continue }
+            edges.append(edge(from: caller, to: callee, at: call.line, complexityByKey: complexityByKey))
         }
-
-        return edges
+        return edges.sorted { lhs, rhs in
+            if lhs.callerUSR != rhs.callerUSR { return lhs.callerUSR < rhs.callerUSR }
+            if lhs.line != rhs.line { return lhs.line < rhs.line }
+            return lhs.calleeUSR < rhs.calleeUSR
+        }
     }
 
-    /// A project callable symbol, with the module its definition sits in.
-    private typealias CallableEntry = (usr: String, moduleName: String, filePath: String)
-
-    /// Build a lookup of (symbol name -> [(usr, moduleName, filePath)]) for all callable
-    /// symbols in the project. Module membership is derived from the symbol's definition
-    /// location within the Sources/ directory hierarchy.
-    private func callableSymbolsByName(
-        in swiftFiles: [String], session: IndexStoreSession
-    ) -> [String: [CallableEntry]] {
-        let allSymbols = ConformanceQuery.symbolsInFiles(swiftFiles, in: session)
-        var symbolsByName: [String: [CallableEntry]] = [:]
-        for (symbol, filePath) in allSymbols {
-            guard isCallableSymbol(symbol) else { continue }
-            let moduleName = moduleNameFromFilePath(filePath)
-            symbolsByName[symbol.name, default: []].append((
-                usr: symbol.usr,
-                moduleName: moduleName,
-                filePath: filePath
-            ))
-        }
-        return symbolsByName
+    /// A project callable symbol, with its base name and the module its definition sits in.
+    struct CallableEntry: Sendable {
+        /// The symbol's USR.
+        let usr: String
+        /// The name without its argument labels: `heavy` for `heavy(_:)`.
+        let baseName: String
+        /// The module derived from the defining file's path under `Sources/`.
+        let moduleName: String
     }
 
-    /// The cross-module call edges attributed to one Pass 1 record.
-    private func crossModuleEdges(
-        from record: FunctionComplexityRecord,
-        symbolsByName: [String: [CallableEntry]],
-        complexityByKey: [String: Int],
-        session: IndexStoreSession
-    ) -> [CrossModuleCallEdge] {
-        let callerModule = record.moduleName
-
-        // Find the caller's USR by looking up symbols matching the function name
-        // in the caller's module.
-        let callerCandidates = symbolsByName[record.functionName] ?? []
-        let callerInfo = callerCandidates.first { $0.moduleName == callerModule }
-        guard let callerUSR = callerInfo?.usr else { return [] }
-
-        // Query all call sites from this function via the index.
-        let refs = ConformanceQuery.findReferences(
-            toUSR: callerUSR,
-            in: session,
-            roles: .containedBy
-        )
-        // Not used directly — instead, look at what this function calls by
-        // finding all symbols it references with a .call role.
-        _ = refs
-
-        // Approach: for each callable symbol in other modules, check if the
-        // caller references it. This is more reliable than trying to find
-        // outgoing calls from the caller's USR.
-        var edges: [CrossModuleCallEdge] = []
-        for (calleeName, calleeEntries) in symbolsByName {
-            for calleeEntry in calleeEntries {
-                guard calleeEntry.moduleName != callerModule else { continue }
-                edges.append(contentsOf: callEdges(
-                    from: record, to: calleeName, entry: calleeEntry,
-                    complexityByKey: complexityByKey, session: session))
-            }
-        }
-        return edges
+    /// One call occurrence: what it calls and where.
+    struct CallSite: Hashable, Sendable {
+        /// The callee's USR.
+        let calleeUSR: String
+        /// The file the call is written in, as the index spells it.
+        let filePath: String
+        /// The call's line.
+        let line: Int
+        /// The call's column, so two calls on one line stay two.
+        let column: Int
     }
 
-    /// One edge for each call to `calleeName`'s `entry` made from `record`'s module.
-    private func callEdges(
-        from record: FunctionComplexityRecord,
-        to calleeName: String,
-        entry calleeEntry: CallableEntry,
-        complexityByKey: [String: Int],
-        session: IndexStoreSession
-    ) -> [CrossModuleCallEdge] {
-        let callerModule = record.moduleName
-        let callerKey = "\(callerModule).\(record.functionName)"
-
-        // Check if this callee is called from within the caller's file.
-        let callRefs = ConformanceQuery.findReferences(
-            toUSR: calleeEntry.usr,
-            in: session,
-            roles: .call
-        )
-        var edges: [CrossModuleCallEdge] = []
-        for ref in callRefs {
-            let refModule = moduleNameFromFilePath(ref.filePath)
-            guard refModule == callerModule else { continue }
-
-            // Determine whether the call is inside a loop by checking
-            // the record's complexity basis for call-graph amplification.
-            let insideLoop = record.complexityBasis.contains { basis in
-                if case .callGraphAmplification(let callee, _) = basis {
-                    return callee == calleeName
+    /// Every callable defined in `swiftFiles`, by USR, and every call written in them.
+    ///
+    /// One occurrence read per file. Asking the index for each callable's callers instead is
+    /// one query per symbol — thousands here — and measured slower against this repository
+    /// (6.2–6.4s for the whole checker against 5.3–5.4s, in different sessions).
+    private static func scanIndex(
+        _ swiftFiles: [String], session: IndexStoreSession
+    ) -> (callables: [String: CallableEntry], calls: [CallSite]) {
+        var callables: [String: CallableEntry] = [:]
+        var calls: Set<CallSite> = []
+        for file in swiftFiles {
+            for occurrence in session.db.symbolOccurrences(inFilePath: file) {
+                if occurrence.roles.contains(.call) {
+                    calls.insert(CallSite(
+                        calleeUSR: occurrence.symbol.usr,
+                        filePath: occurrence.location.path,
+                        line: occurrence.location.line,
+                        column: occurrence.location.utf8Column
+                    ))
                 }
-                return false
+                if let entry = callableDefinition(occurrence, in: file), callables[entry.usr] == nil {
+                    callables[entry.usr] = entry
+                }
             }
-
-            let calleeCost = complexityByKey["\(calleeEntry.moduleName).\(calleeName)"] ?? 0
-
-            edges.append(CrossModuleCallEdge(
-                callerUSR: callerKey,
-                calleeUSR: "\(calleeEntry.moduleName).\(calleeName)",
-                calleeName: calleeName,
-                calleeModule: calleeEntry.moduleName,
-                calleeCognitiveComplexity: calleeCost,
-                insideLoop: insideLoop,
-                line: ref.line
-            ))
         }
-        return edges
+        return (callables, Array(calls))
+    }
+
+    /// The callable `occurrence` defines or declares in `file`, or `nil` when it is anything else.
+    private static func callableDefinition(_ occurrence: SymbolOccurrence, in file: String) -> CallableEntry? {
+        guard !occurrence.roles.isDisjoint(with: [.definition, .declaration]),
+              isCallableSymbol(occurrence.symbol),
+              !isAccessor(occurrence.symbol.name) else { return nil }
+        return CallableEntry(
+            usr: occurrence.symbol.usr,
+            baseName: baseName(of: occurrence.symbol.name),
+            moduleName: moduleNameFromFilePath(file)
+        )
+    }
+
+    /// Whether an index name is a property accessor — `getter:size`, `setter:mode`,
+    /// `didSet:value`. The index records a property read as a call to one; a reader does not
+    /// follow it as a call, and Pass 1 has no record for it.
+    static func isAccessor(_ indexName: String) -> Bool {
+        indexName.prefix { $0 != "(" }.contains(":")
+    }
+
+    /// `heavy(_:)` → `heavy`. The index spells a function with its labels; Pass 1 does not.
+    static func baseName(of indexName: String) -> String {
+        guard let paren = indexName.firstIndex(of: "(") else { return indexName }
+        return String(indexName[..<paren])
+    }
+
+    /// The edge for one call from `caller` to `callee` at `line`.
+    private static func edge(
+        from caller: FunctionComplexityRecord,
+        to callee: CallableEntry,
+        at line: Int,
+        complexityByKey: [String: Int]
+    ) -> CrossModuleCallEdge {
+        // Whether the call sits in a loop, as far as Pass 1's call graph recorded it.
+        let insideLoop = caller.complexityBasis.contains { basis in
+            if case .callGraphAmplification(let name, _) = basis { return name == callee.baseName }
+            return false
+        }
+        let calleeKey = "\(callee.moduleName).\(callee.baseName)"
+        return CrossModuleCallEdge(
+            callerUSR: ComplexityIndexPass.callerKey(for: caller),
+            calleeUSR: calleeKey,
+            calleeName: callee.baseName,
+            calleeModule: callee.moduleName,
+            calleeCognitiveComplexity: complexityByKey[calleeKey] ?? 0,
+            insideLoop: insideLoop,
+            line: line
+        )
+    }
+
+    /// Places index call sites in the Pass 1 record whose body contains them.
+    struct CallSiteLocator {
+        /// Records per canonical file path, narrowest span first so the first hit is innermost.
+        private let recordsByFile: [String: [FunctionComplexityRecord]]
+        /// Canonical forms of paths already seen; the index and the walker may spell one file
+        /// through different symlinks.
+        private var canonicalPaths: [String: String] = [:]
+
+        init(records: [FunctionComplexityRecord]) {
+            var byFile: [String: [FunctionComplexityRecord]] = [:]
+            for record in records {
+                byFile[Self.canonical(record.filePath), default: []].append(record)
+            }
+            recordsByFile = byFile.mapValues { list in
+                list.sorted { ($0.endLine - $0.startLine) < ($1.endLine - $1.startLine) }
+            }
+        }
+
+        /// The record making a call at `line` of `filePath`, when that record is in a different
+        /// module from `calleeModule` and in the module the call's path names.
+        mutating func caller(
+            at filePath: String, line: Int, outside calleeModule: String
+        ) -> FunctionComplexityRecord? {
+            let refModule = ComplexityAnalyzer.moduleNameFromFilePath(filePath)
+            guard refModule != calleeModule else { return nil }
+            let path = canonicalPath(filePath)
+            let enclosing = recordsByFile[path]?.first { $0.startLine <= line && line <= $0.endLine }
+            guard let enclosing, enclosing.moduleName == refModule else { return nil }
+            return enclosing
+        }
+
+        private mutating func canonicalPath(_ path: String) -> String {
+            if let known = canonicalPaths[path] { return known }
+            let resolved = Self.canonical(path)
+            canonicalPaths[path] = resolved
+            return resolved
+        }
+
+        private static func canonical(_ path: String) -> String {
+            URL(fileURLWithPath: path).resolvingSymlinksInPath().path
+        }
     }
 
     /// Determines the module name from an absolute file path by extracting the
@@ -495,7 +556,7 @@ public struct ComplexityAnalyzer: QualityChecker, Sendable {
     ///
     /// - Parameter filePath: Absolute path to a Swift source file.
     /// - Returns: The inferred module name.
-    private func moduleNameFromFilePath(_ filePath: String) -> String {
+    static func moduleNameFromFilePath(_ filePath: String) -> String {
         guard let sourcesRange = filePath.range(of: "/Sources/") else { return "Unknown" }
         let afterSources = filePath[sourcesRange.upperBound...]
         let components = afterSources.split(separator: "/")
@@ -509,7 +570,7 @@ public struct ComplexityAnalyzer: QualityChecker, Sendable {
     ///
     /// - Parameter symbol: The symbol to check.
     /// - Returns: `true` if the symbol is callable.
-    private func isCallableSymbol(_ symbol: Symbol) -> Bool {
+    private static func isCallableSymbol(_ symbol: Symbol) -> Bool {
         switch symbol.kind {
         case .function, .instanceMethod, .staticMethod, .classMethod:
             return true

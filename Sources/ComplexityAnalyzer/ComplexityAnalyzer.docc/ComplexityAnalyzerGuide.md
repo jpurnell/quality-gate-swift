@@ -162,23 +162,49 @@ struct StringBuilding {
 
 ### `complexity.call-graph-amplification`
 
-A function that looks cheap but calls an expensive one inside a loop. This is the rule that
-needs a call graph: nothing in the flagged function's own text says it is quadratic.
+A function that looks cheap but calls an expensive one inside a loop, handing it the same
+collection on every iteration. This is the rule that needs a call graph: nothing in the flagged
+function's own text says it is quadratic.
 
 ```swift
 struct Amplification {
     func expensive(_ values: [Int], target: Int) -> Bool {
-        values.contains(target)          // linear
+        values.contains(target)          // linear in `values`
     }
 
-    // flagged -- linear callee, called per element
+    // flagged -- every iteration walks all of `values` again
     func check(_ values: [Int], targets: [Int]) -> Int {
         var hits = 0
-        for target in targets where expensive(values, target: target) { hits += 1 }
+        for target in targets {
+            if expensive(values, target: target) { hits += 1 }
+        }
         return hits
+    }
+
+    func lineCount(_ file: String) -> Int {
+        file.split(separator: "\n").count  // linear in one file
+    }
+
+    // accepted -- each iteration hands over one file, so the loop reads the tree once
+    func totalLines(_ files: [String]) -> Int {
+        var total = 0
+        for file in files { total += lineCount(file) }
+        return total
     }
 }
 ```
+
+A call inside a loop amplifies only when it passes an argument that the callee iterates *and*
+that does not depend on anything the loop binds — its pattern, a closure's parameters or `$0`,
+or a local declared in its body. That is what makes the callee's n the same n on every
+iteration. `totalLines` calls a linear function inside a linear loop and is still linear: the
+two n's are different collections, one a piece of the other.
+
+Until 2026-12-30 any call inside a loop amplified, and the call graph was read by name, so
+every `visit(_:)` override in a file inherited the others' calls. Against this repository that
+produced 962 of these notes, most of them `totalLines`'s shape; the current rule reports 122. The rule is syntactic, so it misses a
+callee that iterates `self.items` rather than a parameter; for an advisory note whose false
+positives outnumbered its true ones, that trade was taken deliberately.
 
 The estimate follows calls to a configurable depth (`callGraphMaxDepth`, default 1). Costs for
 standard library operations come from a built-in table; add your own with `knownCosts` when a
@@ -186,13 +212,33 @@ project has a function whose cost the analyzer cannot infer.
 
 ### `complexity.cross-module-amplification`
 
-The only warning in the analyzer. A function's cognitive complexity, once the complexity of its
-cross-module callees is folded in, exceeds the amplified threshold (default 30).
+The only warning in the analyzer. A function's cognitive complexity, once its cross-module
+callees are folded in, exceeds the amplified threshold (default 30).
 
 This needs an index store, because module boundaries are exactly what a single file's syntax
-cannot see. It is a warning rather than a note because the shape it describes — a thin-looking
-function fronting a large amount of work in another target — is the one most likely to surprise
-a reader who only opens one file.
+cannot see. Each call is attributed to the function whose body contains it, and each distinct
+callee is considered once, however often it is called. The score is:
+
+- the function's own cognitive complexity,
+- plus its **costliest** straight-line cross-module callee,
+- plus **three times each** callee it calls inside a loop.
+
+Sequential steps are read one at a time, so what a reader must hold is the hardest of them, not
+their total: a command that loads, checks, and renders scores its hardest step. A call inside a
+loop is repeated work defined in another target, and each one counts. A callee called both in
+and out of a loop counts once, at its loop cost. The warning names only the callees that made
+its score, marking loop calls `in a loop (cognitive: n × 3)`.
+
+It is a warning rather than a note because the shape it describes — a thin-looking function
+fronting repeated work in another target — is the one most likely to surprise a reader who only
+opens one file.
+
+Until 2026-12-30 this rule never fired anywhere: the pass matched functions to the index by bare
+name, the index spells them with labels (`heavy(_:)`), and no match ever succeeded. When it first
+worked it summed every callee, and flagged seven command entry points in `QualityGateCLI` for
+the number of steps they coordinate rather than for anything hard to read; 3.18.0 ships the
+scoring above instead. A project that adopted the analyzer earlier should still expect its first
+cross-module warnings on upgrade.
 
 ### `complexity.index-pass.skipped`
 

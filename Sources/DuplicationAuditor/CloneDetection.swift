@@ -163,10 +163,23 @@ enum CloneDetector {
 
     /// Detects maximal clone block pairs across the given files.
     ///
-    /// Seed windows sharing a hash are grouped by (fileA, fileB, alignment
-    /// offset); contiguous seed runs merge into one maximal block per pair.
-    /// Same-file pairs whose blocks overlap are discarded, and symmetric
-    /// duplicates never arise because occurrences are canonically ordered.
+    /// Two windows sharing a hash are a *seed*; a run of seeds on one alignment — each one
+    /// window further along both files — is one maximal block pair. Same-file pairs whose
+    /// blocks overlap are discarded, and symmetric duplicates never arise because seeds are
+    /// canonically ordered.
+    ///
+    /// ## Only run starts are paired
+    ///
+    /// This used to pair every two seeds in a hash bucket, file each pair under its
+    /// (fileA, fileB, offset), then merge each group's contiguous starts. A bucket of k seeds
+    /// cost k(k−1)/2 dictionary-and-set insertions, and nearly all of them were the interior of
+    /// a run some other pair had already begun.
+    ///
+    /// A pair begins a run exactly when the windows *before* its two seeds differ. So each
+    /// bucket is sub-keyed by the preceding window's hash: two seeds in the same sub-bucket
+    /// continue a run and are never paired, and only pairs across sub-buckets are visited.
+    /// Each is then extended forward by comparing window hashes. The pairs are identical to
+    /// the old grouping's — `ClonePairEquivalenceTests` keeps the old algorithm as its oracle.
     ///
     /// - Parameters:
     ///   - files: Tokenized files, already sorted by path for determinism.
@@ -174,78 +187,95 @@ enum CloneDetector {
     /// - Returns: Clone pairs sorted by (fileA, startA, fileB, startB).
     static func detectPairs(files: [FileTokenStream], minTokens: Int) -> [ClonePair] {
         let window = max(1, minTokens)
+        let hashes = files.map { windowHashes(for: $0, window: window) }
 
-        var occurrences: [UInt64: [(file: Int, start: Int)]] = [:]
-        for (fileIndex, file) in files.enumerated() {
-            for (start, hash) in windowHashes(for: file, window: window).enumerated() {
-                occurrences[hash, default: []].append((fileIndex, start))
+        var buckets: [UInt64: [Seed]] = [:]
+        for (fileIndex, fileHashes) in hashes.enumerated() {
+            for (start, hash) in fileHashes.enumerated() {
+                buckets[hash, default: []].append(Seed(file: fileIndex, start: start))
             }
         }
 
-        let groups = seedGroups(occurrences)
-
         var pairs: [ClonePair] = []
-        for (key, startSet) in groups {
-            pairs += maximalBlocks(key: key, starts: startSet.sorted(), window: window)
-        }
-
-        return pairs.sorted(by: isCanonicallyOrdered)
-    }
-
-    /// A pair of files and the offset between aligned seed windows in them.
-    private struct SeedGroupKey: Hashable {
-        let fileA: Int
-        let fileB: Int
-        let delta: Int
-    }
-
-    /// The seed windows that share a hash, grouped by (fileA, fileB, alignment offset), each
-    /// group holding the starts in file A.
-    private static func seedGroups(
-        _ occurrences: [UInt64: [(file: Int, start: Int)]]
-    ) -> [SeedGroupKey: Set<Int>] {
-        // Occurrence lists are built in (file, start) ascending order, so
-        // every generated pair is already canonical.
-        var groups: [SeedGroupKey: Set<Int>] = [:]
-        for list in occurrences.values where list.count >= 2 {
-            for i in 0..<(list.count - 1) {
-                for j in (i + 1)..<list.count {
-                    let a = list[i]
-                    let b = list[j]
-                    let key = SeedGroupKey(fileA: a.file, fileB: b.file, delta: b.start - a.start)
-                    groups[key, default: []].insert(a.start)
+        for bucket in buckets.values where bucket.count >= 2 {
+            for (first, second) in runStarts(in: bucket, hashes: hashes) {
+                if let pair = maximalPair(from: first, and: second, hashes: hashes, window: window) {
+                    pairs.append(pair)
                 }
             }
         }
-        return groups
+        return pairs.sorted(by: isCanonicallyOrdered)
     }
 
-    /// Merges a group's sorted seed starts into maximal contiguous runs, one pair per run.
-    private static func maximalBlocks(key: SeedGroupKey, starts: [Int], window: Int) -> [ClonePair] {
-        var pairs: [ClonePair] = []
-        var index = 0
-        while index < starts.count {
-            let runBegin = starts[index]
-            var runEnd = runBegin
-            while index + 1 < starts.count, starts[index + 1] == runEnd + 1 {
-                index += 1
-                runEnd = starts[index]
-            }
-            index += 1
-            let tokenCount = runEnd - runBegin + window
-            let startA = runBegin
-            let startB = runBegin + key.delta
-            // A block must not overlap its partner (same-file self-match).
-            if key.fileA == key.fileB, startB < startA + tokenCount { continue }
-            pairs.append(ClonePair(
-                fileA: key.fileA,
-                startA: startA,
-                fileB: key.fileB,
-                startB: startB,
-                tokenCount: tokenCount
-            ))
+    /// One window: the file it is in and the token it starts at.
+    private struct Seed: Hashable {
+        let file: Int
+        let start: Int
+
+        /// Canonical order: by file, then by start.
+        func precedes(_ other: Seed) -> Bool {
+            file != other.file ? file < other.file : start < other.start
         }
-        return pairs
+    }
+
+    /// What precedes a seed: the hash of the window one token earlier, or — for a window at
+    /// the start of its file — nothing, which no other seed's predecessor can equal.
+    private enum Predecessor: Hashable {
+        case window(UInt64)
+        case fileStart(Int)
+    }
+
+    /// The canonically ordered seed pairs in `bucket` whose preceding windows differ — the
+    /// pairs that begin a run rather than continue one.
+    private static func runStarts(in bucket: [Seed], hashes: [[UInt64]]) -> [(Seed, Seed)] {
+        var byPredecessor: [Predecessor: [Seed]] = [:]
+        for seed in bucket {
+            let predecessor: Predecessor = seed.start > 0
+                ? .window(hashes[seed.file][seed.start - 1])
+                : .fileStart(seed.file)
+            byPredecessor[predecessor, default: []].append(seed)
+        }
+        let groups = Array(byPredecessor.values)
+        var starts: [(Seed, Seed)] = []
+        for lower in 0..<groups.count {
+            for upper in (lower + 1)..<groups.count {
+                appendCrossPairs(groups[lower], groups[upper], to: &starts)
+            }
+        }
+        return starts
+    }
+
+    /// Every pairing of a seed in `left` with a seed in `right`, canonically ordered.
+    private static func appendCrossPairs(_ left: [Seed], _ right: [Seed], to starts: inout [(Seed, Seed)]) {
+        for x in left {
+            for y in right {
+                starts.append(x.precedes(y) ? (x, y) : (y, x))
+            }
+        }
+    }
+
+    /// The maximal block pair whose run begins at `first` and `second`, or `nil` when the two
+    /// blocks are in one file and overlap.
+    private static func maximalPair(
+        from first: Seed, and second: Seed, hashes: [[UInt64]], window: Int
+    ) -> ClonePair? {
+        let left = hashes[first.file]
+        let right = hashes[second.file]
+        var seeds = 1
+        while first.start + seeds < left.count, second.start + seeds < right.count,
+              left[first.start + seeds] == right[second.start + seeds] {
+            seeds += 1
+        }
+        let tokenCount = seeds - 1 + window
+        // A block must not overlap its partner (same-file self-match).
+        if first.file == second.file, second.start < first.start + tokenCount { return nil }
+        return ClonePair(
+            fileA: first.file,
+            startA: first.start,
+            fileB: second.file,
+            startB: second.start,
+            tokenCount: tokenCount
+        )
     }
 
     /// Orders pairs by (fileA, startA, fileB, startB, tokenCount).

@@ -35,6 +35,36 @@
   opt-in (unset, no flag is passed). This repository no longer opts in: the check earns its cost in generics-heavy
   packages such as BusinessMath, not here.
 
+- **`unreachable`'s call-graph pass is a third faster.** Pass 3 of `IndexStorePass` fetched
+  every reference to every symbol a file names — project-wide — once per file that names it, and did so *before*
+  checking whether the symbol was a checkable definition at all, so stdlib and Foundation symbols paid full price and
+  were thrown away. It now skips symbols with no declaration site before querying, fetches each symbol's references
+  once and groups them by file, and reuses Pass 1's per-file symbol lists instead of recomputing them (with their
+  shared-source copy search). On this repository (3,036 compiled units, 32,670 call-graph edges), sampled at 1 ms,
+  Pass 3 went from 6.97 s to 4.64 s and the checker's in-process time from 15.1 s to 12.5 s. Over six alternating
+  runs of each binary, `--check unreachable --no-cache` took a median 25.4 s → 20.8 s wall and 18.2 s → 15.8 s user
+  CPU. Output is unchanged: the edge and root sets were compared against the old implementation in the same process,
+  on this repository and on the cross-module fixture, and were equal; the findings JSON of all 29 timed runs is
+  identical; and a new test pins the fixture's complete finding set.
+
+- **`complexity` costs ~1.4 s more per run, because Pass 2 now does its work.** Checker time against this repository
+  (release build, `--no-cache`, alternating runs, 3 each): 3.79–4.95 s before (median 3.86), 5.28–5.43 s after (median
+  5.37). Pass 1 alone, measured with Pass 2 disabled, went from 2.24–2.30 s to 2.37–2.50 s for the loop-scaling
+  analysis; the rest is the cross-module pass, which before this release stopped after enumerating symbols. A first
+  version that queried the index once per callable symbol measured 6.16–6.44 s; reading it once per file measured
+  5.28–5.43 s. Those two were taken in different sessions under different machine load, so take the gap as indicative.
+- **Duplication seed pairing visits only run starts.** `CloneDetection` paired every two windows in a hash bucket — k(k−1)/2
+  dictionary-and-set insertions per bucket, nearly all inside a run another pair had begun. Buckets are now sub-keyed by
+  the preceding window's hash: seeds sharing a predecessor continue a run and are never paired, and each run start is
+  extended by comparing window hashes. Output is identical — `ClonePairEquivalenceTests` keeps the old algorithm as an
+  oracle over random small-vocabulary streams and a uniform run, and the four `duplication.clone` findings on this
+  repository are unchanged.
+  Measured on this repository's 1,086 Swift files (`detectPairs`, release, two runs each): at the default window of 175
+  tokens there is no difference (2.17 s → 2.15 s), because at that size buckets are small and the time is in
+  `windowHashes`, which re-hashes all 175 tokens of every window — O(tokens × window). At a 20-token window, where
+  buckets are large, 0.92–1.02 s → 0.48–0.61 s. A rolling window hash would remove the dominant term but changes every
+  hash value, including the cross-project `fingerprints()` the corpus stores, so it is not part of this change.
+
 - **No function is over the cognitive-complexity threshold any more.** The complexity checker reported 201 functions
   above 15 (`complexity.cognitive-threshold`), from `QualityGateCLI.run` at 136 and `IndexStorePass.runRecordingMarkers`
   at 133 down. All 201 are now at or below 15 — split into phases, helpers, step functions and lookup tables — with
@@ -47,6 +77,72 @@
   matched it). `masterPlanPath` is `project/master_plan.md`, where it named `../project-companion/`, a directory that did
   not exist. Comments in `Sources/` and `Tests/` that cited `project-companion/…` now cite `project/…`; entries below
   this one keep the old name.
+
+### Fixed
+
+- **`complexity` Pass 2 (cross-module amplification) never produced an edge, on any project.** It matched Pass 1
+  records to the index by `symbol.name == functionName`, but the index names a function with its labels (`heavy(_:)`,
+  not `heavy`), so no record ever found its USR and the pass returned nothing — no
+  `complexity.cross-module-amplification` warning has ever been emitted. Had the match worked it would have been wrong
+  twice over: it attached each cross-module call to *every* function in the calling module rather than to the one
+  making it, and it issued one index query per record per callable symbol (~14,000 × ~5,000 here) plus a
+  `findReferences` per record whose result was discarded. Pass 2 now reads the index once per file — the callables each
+  file defines, the calls it makes — places each call in the innermost Pass 1 record whose line span contains it, and
+  leaves property accessors (`getter:size`) out of the callee list. Edges are keyed per function
+  (`Module.name@path:line`, `ComplexityIndexPass.callerKey(for:)`), so same-named functions — a SyntaxVisitor's
+  `visit(_:)` overrides — no longer share each other's calls; the old `Module.name` key is still accepted for edges
+  built by hand. **Against this repository the now-live pass reports 7 `complexity.cross-module-amplification`
+  warnings**, all CLI entry points in `QualityGateCLI` (`Release.run` at 59, `QualityGateCLI.run` at 49, …). Tested
+  against a real two-module index built with `swiftc` (`CrossModuleEdgeAttributionTests`).
+- **Cross-module amplification charged a callee once per call site.** A command that called `render` on two
+  paths was charged 16 for a function of 8; `printCorpusAdvisories` paid for `probe` twice and `rendered` three times.
+  A reader learns a function once, so each distinct callee now counts once — at its loop cost if any call to it is in
+  a loop — and the warning names it once. On this repository that took `MutationCommand.run` (31) and
+  `printCorpusAdvisories` (38) under the threshold of 30, and `QualityGateCLI.run` from 49 to 34.
+- **Cross-module amplification summed every callee, so it measured how many steps a function coordinates.** The
+  five warnings left after the fix above were all command entry points calling library steps once each, in order,
+  with no loop around any of them; `Release.run` (local 7) scored 59 for calling nine. Splitting them would have
+  lowered the number without making them easier to read. The score is now the function's own complexity, plus its
+  **costliest** straight-line cross-module callee, plus **three times each** callee it calls inside a loop: a reader
+  holds the hardest sequential step, not the total, and repeated work defined elsewhere is what the rule is for. The
+  warning names only the callees that made its score (`Module.each in a loop (cognitive: 3 × 3)`). The rule stays a
+  warning. The five now score 22, 29, 21, 24 and 18, and this repository has none. Design:
+  `project/plans/proposals/CrossModuleAmplificationScore.md`.
+
+- **`complexity.call-graph-amplification` no longer calls a per-element loop quadratic.** Any call inside a loop
+  multiplied the callee's cost by n, so `for file in files { audit(file) }` was reported as O(n²) though `audit` scans
+  one file. A call now amplifies only when it passes an argument the callee iterates (a `for`-in sequence, a `while`
+  condition, a method called on it, or a hand-off to another function in the file) *and* that does not depend on
+  anything the loop binds — the same collection every iteration. Calls inside a loop that do not scale contribute the
+  callee's cost as-is. And the intra-file call graph is now read per declaration rather than per name, so one `visit`
+  override's loop no longer put a note on every other `visit` in the file. Against this repository the notes go from
+  **962 to 122**; no new site is reported, and 14 retained notes now quote a lower callee cost because the callee's own
+  estimate had been inflated the same way. One existing test asserted the false positive (sorting each group of a
+  partition as O(n² log n)) and now expects O(n log n). The rule is syntactic: a callee iterating `self.items` rather
+  than a parameter is no longer seen.
+- **`ComplexityAnalyzer.check` dropped a dead assignment** (`records = output.records`, never read afterwards).
+
+- **A test that assumed a loaded machine still schedules `sh` within 0.5 s.** `ToolRunTests.realProcessExpires`
+  gave a real process a 0.5 s budget and expected its first line in the expiry report; its comment said this held
+  "however loaded the machine is". It did not: a mutation baseline at `nice -n 15` on a 12-core host with load 5.4
+  stopped `sh` before it printed, and the red baseline stopped the whole module's mutation run. The budget is 5 s.
+
+- **`status`: the last roadmap phase was recorded twice when another `## ` section followed the roadmap.**
+  `MasterPlanParser.parseRoadmapPhases` saved the phase in progress before leaving the section and again after the
+  loop, so a stale `(CURRENT)` final phase produced two `status.roadmap-phase-stale` warnings for one heading.
+- **The git hooks warm the build the gate runs, with the compiler the developer uses.** The pre-commit and pre-push
+  hooks warmed caches with their own `swift build --build-tests`: `swift` from the hook's `PATH` (on a Mac, often
+  Xcode's `/usr/bin/swift` shim while the developer builds with swiftly, so every hook recompiled the whole package)
+  and none of the configured traits or `build.solverExpressionTimeThreshold`, so the `build` checker could rebuild the
+  warmed products under its timer anyway. The hooks now run **`quality-gate warm`**, a new subcommand that launches the
+  `build` checker's own `swift build` (`BuildChecker.warm(configuration:)`) under the cold-tree budget, records
+  nothing and exits 0 whatever the build's result. A gate older than `warm` (exit 64) falls back to the old command.
+  Re-run `scripts/install-hooks.sh` to pick this up.
+- **swiftly ahead of Xcode's shim.** At start-up, when the first `swift` on `PATH` is Darwin's `xcrun` shim and swiftly
+  is installed (`SWIFTLY_BIN_DIR`, else `~/.swiftly/bin`), the gate puts swiftly's directory first on its own `PATH`
+  (`SwiftExecutable.adoptPreferredSearchPath()`), so its `swift build`/`swift test`, `doc-code`'s `swiftc`, the index
+  store and every child agree. A `PATH` naming any other toolchain first is untouched, nothing changes off Darwin, and
+  `QG_SWIFTLY=0` opts out; `swiftly use xcode` selects Xcode through swiftly.
 
 ## [3.17.0] - 2026-12-10
 

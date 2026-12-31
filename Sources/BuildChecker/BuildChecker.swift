@@ -520,19 +520,70 @@ public struct BuildChecker: QualityChecker, Sendable {
     private func runSwiftBuild(
         arguments: [String], in root: String, configuration: Configuration
     ) throws -> ToolRun {
-        // SAFETY: runs swift build to check compilation
-        let run = try launcher.run(ToolLauncher.Request(
-            checkerId: id,
-            executable: SwiftExecutable.path(),
-            arguments: ["build"] + arguments,
-            directory: root,
-            environment: Self.childEnvironment(from: ProcessInfo.processInfo.environment),
-            budget: CheckerBudget.allowance(for: id, root: root, configuration: configuration)))
+        let run = try launchSwiftBuild(
+            arguments: arguments, in: root,
+            budget: CheckerBudget.allowance(for: id, root: root, configuration: configuration))
 
         // Only a success says how long the build takes when it works.
         if run.exitCode == 0 {
             CheckerBudget.record(run.elapsed, named: id, root: root)
         }
         return run
+    }
+
+    /// Starts `swift build` exactly as the check does: the same driver, arguments and
+    /// environment. The one place both ``check(configuration:)`` and ``warm(configuration:)``
+    /// launch it, so the build a hook warms cannot drift from the build this checker runs.
+    private func launchSwiftBuild(
+        arguments: [String], in root: String, budget: CheckerBudget.Allowance
+    ) throws -> ToolRun {
+        // SAFETY: runs swift build to check compilation
+        try launcher.run(ToolLauncher.Request(
+            checkerId: id,
+            executable: SwiftExecutable.path(),
+            arguments: ["build"] + arguments,
+            directory: root,
+            environment: Self.childEnvironment(from: ProcessInfo.processInfo.environment),
+            budget: budget))
+    }
+
+    // MARK: - Warming
+
+    /// Runs the build this checker would run, without judging it — `quality-gate warm`, which
+    /// the git hooks run before the gate.
+    ///
+    /// The point is to move compilation out from under the check's budget. That budget follows
+    /// the last successful build, usually a warm one, so a tree gone cold since (a toolchain
+    /// change, a branch switch across the manifest) meets an allowance sized for a warm tree.
+    /// Warming gets ``warmAllowance(root:configuration:)`` instead, and records nothing: the
+    /// check's history stays a history of the check.
+    ///
+    /// The hooks used to warm with their own `swift build --build-tests`. That was a second
+    /// definition of this build, and it drifted: a different `swift` when the hook's `PATH`
+    /// differed, and none of the configured traits or flags. Each difference meant the check
+    /// found the products the wrong shape and rebuilt them under its timer anyway.
+    ///
+    /// - Parameter configuration: The project configuration, as the check would read it.
+    /// - Returns: The finished run, or `nil` when there is no `Package.swift` to build.
+    /// - Throws: When `swift build` cannot be started.
+    public func warm(configuration: Configuration) throws -> ToolRun? {
+        let root = configuration.resolvedProjectRoot.path
+        let manifest = (root as NSString).appendingPathComponent("Package.swift")
+        guard FileManager.default.fileExists(atPath: manifest) else { return nil }
+        return try launchSwiftBuild(
+            arguments: buildArguments(for: configuration), in: root,
+            budget: Self.warmAllowance(root: root, configuration: configuration))
+    }
+
+    /// The budget for warming: the cold-tree figure, or the check's own when that is larger.
+    ///
+    /// - Parameters:
+    ///   - root: The package root, whose recorded build duration sizes the check's budget.
+    ///   - configuration: The run's configuration, for `budgets.build`.
+    /// - Returns: An allowance never smaller than a first run's.
+    public static func warmAllowance(root: String, configuration: Configuration) -> CheckerBudget.Allowance {
+        let check = CheckerBudget.allowance(for: "build", root: root, configuration: configuration)
+        let cold = CheckerBudget.allowance(for: "build", configured: nil, lastSuccess: nil)
+        return check.seconds >= cold.seconds ? check : cold
     }
 }

@@ -41,4 +41,83 @@ struct SwiftExecutableTests {
         #expect(SwiftExecutable.candidates(named: "swiftc", onPath: ":/a/bin:")
             == ["/a/bin/swiftc"])
     }
+
+    // MARK: - swiftly ahead of Xcode's shim
+
+    private static let home = "/Users/me"
+    private static let swiftly = "/Users/me/.swiftly/bin"
+
+    @Test("Xcode's shim first on PATH, swiftly installed: swiftly's bin goes first")
+    func swiftlyPrecedesShim() {
+        let preferred = SwiftExecutable.preferredSearchPath(
+            environment: ["PATH": "/usr/bin:/bin:\(Self.swiftly)", "HOME": Self.home],
+            shim: "/usr/bin/swift",
+            isExecutable: { $0 == "/usr/bin/swift" || $0 == "\(Self.swiftly)/swift" })
+        #expect(preferred == "\(Self.swiftly):/usr/bin:/bin:\(Self.swiftly)")
+    }
+
+    /// Git hooks launched from an editor often get a PATH that never mentions swiftly at all.
+    @Test("swiftly installed but absent from PATH still precedes the shim")
+    func swiftlyOffPathStillPreferred() {
+        let preferred = SwiftExecutable.preferredSearchPath(
+            environment: ["PATH": "/usr/bin:/bin", "HOME": Self.home],
+            shim: "/usr/bin/swift",
+            isExecutable: { $0 == "/usr/bin/swift" || $0 == "\(Self.swiftly)/swift" })
+        #expect(preferred == "\(Self.swiftly):/usr/bin:/bin")
+    }
+
+    @Test("SWIFTLY_BIN_DIR names swiftly's directory when set")
+    func swiftlyBinDirHonoured() {
+        let preferred = SwiftExecutable.preferredSearchPath(
+            environment: ["PATH": "/usr/bin", "HOME": Self.home, "SWIFTLY_BIN_DIR": "/opt/swiftly/bin"],
+            shim: "/usr/bin/swift",
+            isExecutable: { $0 == "/usr/bin/swift" || $0 == "/opt/swiftly/bin/swift" })
+        #expect(preferred == "/opt/swiftly/bin:/usr/bin")
+    }
+
+    @Test("A toolchain placed ahead of the shim is left alone")
+    func explicitToolchainStands() {
+        let preferred = SwiftExecutable.preferredSearchPath(
+            environment: ["PATH": "/opt/swift-6.5/usr/bin:/usr/bin", "HOME": Self.home],
+            shim: "/usr/bin/swift",
+            isExecutable: { _ in true })
+        #expect(preferred == nil)
+    }
+
+    @Test("Without swiftly installed, PATH is left alone")
+    func noSwiftlyNoChange() {
+        let preferred = SwiftExecutable.preferredSearchPath(
+            environment: ["PATH": "/usr/bin", "HOME": Self.home],
+            shim: "/usr/bin/swift",
+            isExecutable: { $0 == "/usr/bin/swift" })
+        #expect(preferred == nil)
+    }
+
+    @Test("QG_SWIFTLY=0 leaves PATH alone")
+    func optOut() {
+        let preferred = SwiftExecutable.preferredSearchPath(
+            environment: ["PATH": "/usr/bin", "HOME": Self.home, "QG_SWIFTLY": "0"],
+            shim: "/usr/bin/swift",
+            isExecutable: { _ in true })
+        #expect(preferred == nil)
+    }
+
+    /// Off Darwin `/usr/bin/swift` is a real toolchain someone installed on purpose.
+    @Test("No shim on this platform, no change")
+    func noShimNoChange() {
+        let preferred = SwiftExecutable.preferredSearchPath(
+            environment: ["PATH": "/usr/bin", "HOME": Self.home],
+            shim: nil,
+            isExecutable: { _ in true })
+        #expect(preferred == nil)
+    }
+
+    @Test("No PATH at all, swiftly installed: swiftly's directory alone")
+    func unsetPathBecomesSwiftly() {
+        let preferred = SwiftExecutable.preferredSearchPath(
+            environment: ["HOME": Self.home],
+            shim: "/usr/bin/swift",
+            isExecutable: { $0 == "\(Self.swiftly)/swift" })
+        #expect(preferred == Self.swiftly)
+    }
 }

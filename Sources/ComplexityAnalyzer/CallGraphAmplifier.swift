@@ -13,86 +13,95 @@ struct CallGraphAmplifier {
         let analyzer = ComplexityAnalyzer()
         var records = analyzer.analyzeSource(source, moduleName: moduleName, userCosts: userCosts)
         let graph = CallGraphBuilder.build(source: source, moduleName: moduleName)
+        let edgesByCaller = Dictionary(grouping: graph.edges, by: \.caller)
+        let recordEdges = records.map { edges(of: $0, in: edgesByCaller) }
 
-        let costMap = buildCostMap(from: records, graph: graph, maxDepth: maxDepth)
+        let costs = buildCosts(for: records, edges: recordEdges, maxDepth: maxDepth)
+        let costByName = costsByName(records, costs)
 
         for i in records.indices {
             let record = records[i]
-            let amplifiedCost = costMap[record.functionName] ?? record.estimatedTimeComplexity
-            if orderOf(amplifiedCost) > orderOf(record.estimatedTimeComplexity) {
-                let newBasis = buildAmplifiedBasis(
-                    for: record.functionName,
-                    graph: graph,
-                    costMap: costMap,
-                    originalBasis: record.complexityBasis
-                )
-                records[i] = FunctionComplexityRecord(
-                    functionName: record.functionName,
-                    moduleName: record.moduleName,
-                    filePath: record.filePath,
-                    startLine: record.startLine,
-                    endLine: record.endLine,
-                    cognitiveComplexity: record.cognitiveComplexity,
-                    cognitiveBreakdown: record.cognitiveBreakdown,
-                    estimatedTimeComplexity: amplifiedCost,
-                    complexityBasis: newBasis,
-                    confidence: record.confidence,
-                    detectedPatterns: record.detectedPatterns
-                )
-            }
+            let amplifiedCost = costs[i]
+            guard orderOf(amplifiedCost) > orderOf(record.estimatedTimeComplexity) else { continue }
+            records[i] = FunctionComplexityRecord(
+                functionName: record.functionName,
+                moduleName: record.moduleName,
+                filePath: record.filePath,
+                startLine: record.startLine,
+                endLine: record.endLine,
+                cognitiveComplexity: record.cognitiveComplexity,
+                cognitiveBreakdown: record.cognitiveBreakdown,
+                estimatedTimeComplexity: amplifiedCost,
+                complexityBasis: amplifiedBasis(
+                    edges: recordEdges[i], costByName: costByName, originalBasis: record.complexityBasis),
+                confidence: record.confidence,
+                detectedPatterns: record.detectedPatterns
+            )
         }
 
         return records
     }
 
-    /// Iteratively computes effective complexity for each function up to maxDepth.
-    private static func buildCostMap(
-        from records: [FunctionComplexityRecord],
-        graph: CallGraph,
-        maxDepth: Int
-    ) -> [String: String] {
-        var baseCosts: [String: String] = [:]
-        for record in records {
-            baseCosts[record.functionName] = record.estimatedTimeComplexity
+    /// The calls `record` itself makes: edges from its name whose call site lies in its body.
+    ///
+    /// The graph is keyed by name, so `edges(of:)` by name alone gives every overload — every
+    /// `visit(_:)` override in a SyntaxVisitor — the calls of all the others.
+    private static func edges(of record: FunctionComplexityRecord, in edgesByCaller: [String: [CallEdge]]) -> [CallEdge] {
+        (edgesByCaller[record.functionName] ?? []).filter { edge in
+            record.startLine <= edge.line && edge.line <= record.endLine
         }
+    }
 
-        var effectiveCosts = baseCosts
+    /// Each record's cost, by name, for looking up callees. A name shared by several records
+    /// takes the last one's, as it always has: a call cannot be resolved to an overload here.
+    private static func costsByName(_ records: [FunctionComplexityRecord], _ costs: [String]) -> [String: String] {
+        var byName: [String: String] = [:]
+        for (record, cost) in zip(records, costs) {
+            byName[record.functionName] = cost
+        }
+        return byName
+    }
+
+    /// Iteratively computes each record's effective complexity, up to `maxDepth` rounds.
+    private static func buildCosts(
+        for records: [FunctionComplexityRecord],
+        edges: [[CallEdge]],
+        maxDepth: Int
+    ) -> [String] {
+        let baseCosts = records.map(\.estimatedTimeComplexity)
+        var effective = baseCosts
 
         for _ in 0..<maxDepth {
-            var nextCosts = effectiveCosts
+            let byName = costsByName(records, effective)
+            var next = effective
             var updated = false
 
-            for record in records {
-                let best = costThroughCallees(
-                    of: record.functionName, graph: graph,
-                    baseCost: baseCosts[record.functionName] ?? "O(1)",
-                    effectiveCosts: effectiveCosts)
-
-                if orderOf(best) > orderOf(nextCosts[record.functionName] ?? "O(1)") {
-                    nextCosts[record.functionName] = best
+            for i in records.indices {
+                let best = costThroughCallees(edges: edges[i], baseCost: baseCosts[i], effectiveCosts: byName)
+                if orderOf(best) > orderOf(next[i]) {
+                    next[i] = best
                     updated = true
                 }
             }
 
-            effectiveCosts = nextCosts
+            effective = next
             if !updated { break }
         }
 
-        return effectiveCosts
+        return effective
     }
 
-    /// The dearer of `baseCost` and what one round of propagation through `function`'s callees
-    /// gives: a callee's cost times n when it is called inside a loop, as-is when it is not.
+    /// The dearer of `baseCost` and what one round of propagation through `edges` gives: a
+    /// callee's cost times n when the call scales with its loop (see ``LoopScaling``), as-is
+    /// when it does not — including a call inside a loop that hands over one element.
     private static func costThroughCallees(
-        of function: String,
-        graph: CallGraph,
+        edges: [CallEdge],
         baseCost: String,
         effectiveCosts: [String: String]
     ) -> String {
-        let edges = graph.callees(of: function)
         var best = baseCost
 
-        for edge in edges where edge.insideLoop {
+        for edge in edges where edge.scalesWithLoop {
             guard let calleeCost = effectiveCosts[edge.callee] else { continue }
             let amplified = multiplyByN(calleeCost)
             if orderOf(amplified) > orderOf(best) {
@@ -100,7 +109,7 @@ struct CallGraphAmplifier {
             }
         }
 
-        for edge in edges where !edge.insideLoop {
+        for edge in edges where !edge.scalesWithLoop {
             guard let calleeCost = effectiveCosts[edge.callee] else { continue }
             if orderOf(calleeCost) > orderOf(best) {
                 best = calleeCost
@@ -114,16 +123,14 @@ struct CallGraphAmplifier {
         return complexityForOrder(order + 2)
     }
 
-    private static func buildAmplifiedBasis(
-        for function: String,
-        graph: CallGraph,
-        costMap: [String: String],
+    private static func amplifiedBasis(
+        edges: [CallEdge],
+        costByName: [String: String],
         originalBasis: [ComplexityBasis]
     ) -> [ComplexityBasis] {
         var basis = originalBasis
-        let edges = graph.callees(of: function)
-        for edge in edges where edge.insideLoop {
-            if let calleeCost = costMap[edge.callee], orderOf(calleeCost) > 0 {
+        for edge in edges where edge.scalesWithLoop {
+            if let calleeCost = costByName[edge.callee], orderOf(calleeCost) > 0 {
                 basis.append(.callGraphAmplification(callee: edge.callee, calleeCost: calleeCost))
             }
         }

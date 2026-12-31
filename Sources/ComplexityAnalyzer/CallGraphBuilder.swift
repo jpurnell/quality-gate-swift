@@ -14,6 +14,11 @@ struct CallGraphBuilder {
         collector.walk(tree)
 
         let definedNames = Set(collector.functions.map(\.name))
+        var parametersByName: [String: [[LoopScaling.Parameter]]] = [:]
+        for function in collector.functions {
+            parametersByName[function.name, default: []].append(
+                LoopScaling.parameters(of: function.decl, definedFunctions: definedNames))
+        }
         var edges: [CallEdge] = []
 
         // One converter for the file. Building it inside `CallFinder` made it one per
@@ -28,6 +33,7 @@ struct CallGraphBuilder {
             let callFinder = CallFinder(
                 callerName: function.name,
                 definedFunctions: definedNames,
+                parametersByName: parametersByName,
                 converter: converter
             )
             callFinder.walk(body)
@@ -43,13 +49,14 @@ private final class FunctionCollector: SyntaxVisitor {
     struct FunctionInfo {
         let name: String
         let body: CodeBlockSyntax?
+        let decl: FunctionDeclSyntax
     }
 
     var functions: [FunctionInfo] = []
 
     override func visit(_ node: FunctionDeclSyntax) -> SyntaxVisitorContinueKind {
         let name = node.name.text
-        functions.append(FunctionInfo(name: name, body: node.body))
+        functions.append(FunctionInfo(name: name, body: node.body, decl: node))
         return .skipChildren
     }
 }
@@ -58,15 +65,24 @@ private final class FunctionCollector: SyntaxVisitor {
 private final class CallFinder: SyntaxVisitor {
     let callerName: String
     let definedFunctions: Set<String>
+    /// Each defined function's parameter lists (one per overload), for ``LoopScaling``.
+    let parametersByName: [String: [[LoopScaling.Parameter]]]
     /// Built once per file by `CallGraphBuilder.build` and shared across every
     /// `CallFinder` it creates.
     private let converter: SourceLocationConverter
     var edges: [CallEdge] = []
-    private var loopDepth: Int = 0
+    /// For each enclosing loop, outermost first, the names it binds. Its count is the loop depth.
+    private var loopBindings: [Set<String>] = []
 
-    init(callerName: String, definedFunctions: Set<String>, converter: SourceLocationConverter) {
+    init(
+        callerName: String,
+        definedFunctions: Set<String>,
+        parametersByName: [String: [[LoopScaling.Parameter]]],
+        converter: SourceLocationConverter
+    ) {
         self.callerName = callerName
         self.definedFunctions = definedFunctions
+        self.parametersByName = parametersByName
         self.converter = converter
         super.init(viewMode: .sourceAccurate)
     }
@@ -74,24 +90,25 @@ private final class CallFinder: SyntaxVisitor {
     // MARK: - Loop tracking
 
     override func visit(_ node: ForStmtSyntax) -> SyntaxVisitorContinueKind {
-        loopDepth += 1
-        for statement in node.body.statements { walk(statement) }
-        loopDepth -= 1
+        walkLoopBody(node.body, binding: [Syntax(node.pattern), Syntax(node.body)])
         return .skipChildren
     }
 
     override func visit(_ node: WhileStmtSyntax) -> SyntaxVisitorContinueKind {
-        loopDepth += 1
-        for statement in node.body.statements { walk(statement) }
-        loopDepth -= 1
+        walkLoopBody(node.body, binding: [Syntax(node.conditions), Syntax(node.body)])
         return .skipChildren
     }
 
     override func visit(_ node: RepeatStmtSyntax) -> SyntaxVisitorContinueKind {
-        loopDepth += 1
-        for statement in node.body.statements { walk(statement) }
-        loopDepth -= 1
+        walkLoopBody(node.body, binding: [Syntax(node.body)])
         return .skipChildren
+    }
+
+    /// Walks `body` one loop deeper, with the names `binding` declares bound by that loop.
+    private func walkLoopBody(_ body: CodeBlockSyntax, binding: [Syntax]) {
+        loopBindings.append(LoopScaling.boundNames(in: binding))
+        for statement in body.statements { walk(statement) }
+        loopBindings.removeLast()
     }
 
     // MARK: - Higher-order iteration as loops
@@ -102,10 +119,11 @@ private final class CallFinder: SyntaxVisitor {
             let iteratingMethods: Set<String> = ["map", "flatMap", "compactMap", "filter", "forEach", "reduce"]
 
             if iteratingMethods.contains(methodName) {
-                loopDepth += 1
-                for arg in node.arguments { walk(arg) }
-                if let trailing = node.trailingClosure { walk(trailing) }
-                loopDepth -= 1
+                var closures = node.arguments.map { Syntax($0) }
+                if let trailing = node.trailingClosure { closures.append(Syntax(trailing)) }
+                loopBindings.append(LoopScaling.boundNames(in: closures))
+                for closure in closures { walk(closure) }
+                loopBindings.removeLast()
                 return .skipChildren
             }
         }
@@ -131,8 +149,10 @@ private final class CallFinder: SyntaxVisitor {
         edges.append(CallEdge(
             caller: callerName,
             callee: calleeName,
-            insideLoop: loopDepth > 0,
-            line: line
+            insideLoop: !loopBindings.isEmpty,
+            line: line,
+            scalesWithLoop: LoopScaling.scales(
+                node, overloads: parametersByName[calleeName] ?? [], loopBindings: loopBindings)
         ))
     }
 

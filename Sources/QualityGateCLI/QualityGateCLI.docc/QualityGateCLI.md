@@ -25,6 +25,9 @@ quality-gate --check build --check safety --verbose
 # Preview auto-fixes without applying them
 quality-gate --fix --dry-run
 
+# Compile what the build checker would, without a verdict (the git hooks run this first)
+quality-gate warm
+
 # Remove build artifacts (a subcommand, not a check — it mutates the tree)
 quality-gate clean --preview
 quality-gate clean --gc
@@ -261,11 +264,36 @@ a note.
 When `--fix` is provided and fixes are successfully applied, the exit is 0 even if
 diagnostics were originally failing.
 
+## Which `swift`, and warming it
+
+The gate builds and tests with the first `swift` on `PATH`, and so do the checkers that load
+what was built (`doc-code`'s `swiftc`, the index store). One exception is settled when the
+process starts (``QualityGateEntry``): on a Mac, when that first `swift` is Xcode's `xcrun`
+shim `/usr/bin/swift` and swiftly is installed (`SWIFTLY_BIN_DIR`, else `~/.swiftly/bin`),
+swiftly's directory is put first on the gate's `PATH`. Git hooks, editors and agent sessions
+usually inherit a `PATH` that never sourced swiftly's environment, so without this they built
+with Xcode's compiler while the developer's shell built with swiftly's — and each switch
+recompiled the whole package. A `PATH` that names any other toolchain first is used as is.
+To use Xcode's toolchain with swiftly installed, select it in swiftly (`swiftly use xcode`)
+or set `QG_SWIFTLY=0`.
+
+`quality-gate warm` (``Warm``) compiles what the `build` checker is about to compile — the
+same `swift`, `--build-tests`, configured `traits` and `build` flags — under the cold-tree
+budget, records nothing and exits 0 whatever the build's result. The git hooks written by
+`scripts/install-hooks.sh` run it before the gate, so compiling a cold tree happens outside
+the `build` checker's budget, which follows its last (usually warm) run.
+
+```bash
+quality-gate warm
+```
+
 ## Topics
 
 ### Command
 
 - ``QualityGateCLI``
+- ``QualityGateEntry``
+- ``Warm``
 
 ### Helpers
 

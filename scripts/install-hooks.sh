@@ -141,9 +141,28 @@ fi
 # Output is discarded and failure is ignored on purpose: this step exists to move work out from
 # under a timer, not to judge anything. A build that genuinely fails is the `build` checker's
 # finding to report, with its diagnostics, a moment later.
-if command -v swift >/dev/null 2>&1; then
-    echo "   warming build and test caches..."
-    swift build --build-tests > /dev/null 2>&1 || true
+#
+# The gate does the warming (`quality-gate warm`), so what is warmed is exactly the build the
+# `build` checker runs next: the same `swift`, the same arguments — `--build-tests`, the
+# configured traits, the type-checker threshold when one is set — and the same environment.
+# This step used to run `swift build --build-tests` itself, and that was a second definition of
+# the build that drifted from the first in two ways. It took `swift` from the hook's PATH, which
+# on a Mac with `/usr/bin` ahead of swiftly is Xcode's compiler, so every hook recompiled all of
+# the package that the developer had just built with swiftly's. And it passed none of the
+# configured traits or flags, so with either set, the `build` checker found the products the
+# wrong shape and rebuilt them under its timer — the cost this step exists to move.
+#
+# Why warm at all, when `build` runs first and is never replayed from the cache: its budget
+# follows its last successful run, and that is usually a warm one. A tree gone cold since —
+# a toolchain change, a branch switch across the manifest — meets a budget sized for a warm
+# tree. `warm` has the cold-tree allowance.
+#
+# A gate older than `warm` exits 64 (no such subcommand); for that case alone the old command runs.
+echo "   warming build and test caches..."
+warm_status=0
+"$QG_BIN" warm < /dev/null > /dev/null 2>&1 || warm_status=$?
+if [[ $warm_status -eq 64 ]] && command -v swift >/dev/null 2>&1; then
+    swift build --build-tests < /dev/null > /dev/null 2>&1 || true
 fi
 
 # `--check all`, not the default set.
@@ -232,9 +251,28 @@ fi
 # Output is discarded and failure is ignored on purpose: this step exists to move work out from
 # under a timer, not to judge anything. A build that genuinely fails is the `build` checker's
 # finding to report, with its diagnostics, a moment later.
-if command -v swift >/dev/null 2>&1; then
-    echo "   warming build and test caches..."
-    swift build --build-tests > /dev/null 2>&1 || true
+#
+# The gate does the warming (`quality-gate warm`), so what is warmed is exactly the build the
+# `build` checker runs next: the same `swift`, the same arguments — `--build-tests`, the
+# configured traits, the type-checker threshold when one is set — and the same environment.
+# This step used to run `swift build --build-tests` itself, and that was a second definition of
+# the build that drifted from the first in two ways. It took `swift` from the hook's PATH, which
+# on a Mac with `/usr/bin` ahead of swiftly is Xcode's compiler, so every hook recompiled all of
+# the package that the developer had just built with swiftly's. And it passed none of the
+# configured traits or flags, so with either set, the `build` checker found the products the
+# wrong shape and rebuilt them under its timer — the cost this step exists to move.
+#
+# Why warm at all, when `build` runs first and is never replayed from the cache: its budget
+# follows its last successful run, and that is usually a warm one. A tree gone cold since —
+# a toolchain change, a branch switch across the manifest — meets a budget sized for a warm
+# tree. `warm` has the cold-tree allowance.
+#
+# A gate older than `warm` exits 64 (no such subcommand); for that case alone the old command runs.
+echo "   warming build and test caches..."
+warm_status=0
+"$QG_BIN" warm < /dev/null > /dev/null 2>&1 || warm_status=$?
+if [[ $warm_status -eq 64 ]] && command -v swift >/dev/null 2>&1; then
+    swift build --build-tests < /dev/null > /dev/null 2>&1 || true
 fi
 
 echo "🔍 Running quality gate..."

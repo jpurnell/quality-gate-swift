@@ -540,8 +540,16 @@ struct LegacyWrapper: @unchecked Sendable { ... }
 
 ```bash
 #!/bin/bash
+quality-gate warm            # compile first, outside the build checker's budget
 quality-gate --check build --check safety
 ```
+
+`scripts/install-hooks.sh` installs this repository's own pre-commit, commit-msg and pre-push
+hooks. Their warm step is `quality-gate warm`, the `build` checker's own build — same `swift`,
+`--build-tests`, configured traits and flags — so the warmed products are the ones the gate
+then asks for. On a Mac the gate prefers swiftly's `swift` over Xcode's `/usr/bin/swift` shim
+when swiftly is installed, so a hook whose `PATH` never sourced swiftly builds with the same
+compiler as your shell; `QG_SWIFTLY=0` turns that off.
 
 ### Reusable workflow
 
