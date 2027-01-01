@@ -6,8 +6,9 @@ import QualityGateCore
 /// When IndexStoreDB is available, this pass resolves function calls that cross
 /// module boundaries and computes an amplified cognitive complexity score that
 /// accounts for the callee's cognitive cost. Functions whose amplified score
-/// exceeds the configured threshold — but whose local score does not — receive
-/// a `complexity.cross-module-amplification` warning.
+/// exceeds the configured threshold — but whose local score does not — are grouped by
+/// the callee that lifts them, and each group gets one `complexity.cross-module-amplification`
+/// warning, at the callee.
 ///
 /// ## Pure analysis design
 /// The analysis logic is split into pure static functions (``amplify(records:edges:cognitiveThreshold:amplifiedThreshold:moduleThresholds:maxDepth:)``,
@@ -115,7 +116,8 @@ public enum ComplexityIndexPass: Sendable {
     /// callee and three times each callee called inside a loop (see
     /// ``computeAmplifiedComplexity(localComplexity:edges:complexityMap:maxDepth:visited:)``). When the amplified score exceeds
     /// `amplifiedThreshold` but the local score does not exceed the base
-    /// threshold, a `complexity.cross-module-amplification` warning is emitted.
+    /// threshold, the function is lifted by its dominant callee; each such callee gets one
+    /// `complexity.cross-module-amplification` warning (see ``liftedWarning(_:records:amplifiedThreshold:)``).
     ///
     /// - Parameters:
     ///   - records: Pass 1 function complexity records.
@@ -146,7 +148,9 @@ public enum ComplexityIndexPass: Sendable {
         }
 
         var updatedRecords: [FunctionComplexityRecord] = []
-        var diagnostics: [Diagnostic] = []
+        // Callers lifted over the threshold, grouped by the callee that lifts each most, in first-seen order.
+        var lifted: [String: LiftedCallers] = [:]
+        var calleeOrder: [String] = []
 
         for record in records {
             let recordEdges = callerEdges(for: record, in: edgesByCallerUSR)
@@ -191,26 +195,84 @@ public enum ComplexityIndexPass: Sendable {
             )
             updatedRecords.append(updatedRecord)
 
-            // Emit diagnostic if amplified exceeds threshold but local does not.
+            // A caller over the amplified threshold whose own score is within the local one is lifted by its callees.
             let localThreshold = moduleThresholds[record.moduleName] ?? cognitiveThreshold
             let localExceedsThreshold = record.cognitiveComplexity > localThreshold
             let amplifiedExceedsThreshold = amplifiedComplexity > amplifiedThreshold
 
-            if amplifiedExceedsThreshold && !localExceedsThreshold {
-                let calleeDetails = contributing.map(\.label).joined(separator: ", ")
-
-                diagnostics.append(Diagnostic(
-                    severity: .warning,
-                    message: "\(record.functionName) has amplified cognitive complexity \(amplifiedComplexity) (threshold: \(amplifiedThreshold)) due to cross-module calls: \(calleeDetails)",
-                    filePath: record.filePath,
-                    lineNumber: record.startLine,
-                    ruleId: "complexity.cross-module-amplification",
-                    suggestedFix: "Consider extracting cross-module call chains into smaller functions, or raising the amplified threshold if the complexity is justified."
-                ))
+            if amplifiedExceedsThreshold && !localExceedsThreshold, let dominant = dominantContribution(contributing) {
+                let key = dominant.edge.calleeUSR
+                if lifted[key] == nil { calleeOrder.append(key) }
+                lifted[key, default: LiftedCallers(callee: dominant)].callers.append(
+                    LiftedCallers.Caller(
+                        record: record, amplified: amplifiedComplexity,
+                        others: contributing.filter { $0.edge.calleeUSR != key }))
             }
         }
 
+        let diagnostics = calleeOrder.compactMap { key in
+            lifted[key].map { liftedWarning($0, records: records, amplifiedThreshold: amplifiedThreshold) }
+        }
         return Output(records: updatedRecords, diagnostics: diagnostics)
+    }
+
+    /// The callers one callee lifts over the amplified threshold.
+    struct LiftedCallers: Sendable {
+        /// A lifted caller, its amplified score, and the callees besides the group's that add to it.
+        struct Caller: Sendable {
+            let record: FunctionComplexityRecord
+            let amplified: Int
+            let others: [Contribution]
+
+            /// `name score`, then the other callees in its score, if any.
+            var label: String {
+                let head = "\(record.functionName) \(amplified)"
+                return others.isEmpty ? head : "\(head) (with \(others.map(\.label).joined(separator: ", ")))"
+            }
+        }
+
+        /// The callee that adds most to each of these callers' scores.
+        let callee: Contribution
+        /// The callers, in the order the records list them.
+        var callers: [Caller] = []
+    }
+
+    /// The contribution that adds most to a score; the first, on a tie.
+    static func dominantContribution(_ contributions: [Contribution]) -> Contribution? {
+        contributions.reduce(nil) { best, next in
+            guard let best, best.weightedCost >= next.weightedCost else { return next }
+            return best
+        }
+    }
+
+    /// One warning for a callee, naming every caller it lifts.
+    ///
+    /// The warning was each caller's, one per caller, and no caller could act on it: across the corpus every firing
+    /// traced to the callee (ApplesoftBASIC's `tokenize`, cognitive 37, gave three warnings to three simple
+    /// callers), and both fixes were made by splitting the callee. So the warning is put on the callee when the
+    /// project defines it, once, and on its first caller when it does not (a callee in a dependency).
+    ///
+    /// - Parameters:
+    ///   - group: The callee and the callers it lifts.
+    ///   - records: Every function record, to find the callee's own location.
+    ///   - amplifiedThreshold: The threshold the callers exceed.
+    /// - Returns: A warning-severity diagnostic.
+    static func liftedWarning(
+        _ group: LiftedCallers, records: [FunctionComplexityRecord], amplifiedThreshold: Int
+    ) -> Diagnostic {
+        let edge = group.callee.edge
+        let definitions = records.filter { $0.moduleName == edge.calleeModule && $0.functionName == edge.calleeName }
+        let anchor = definitions.count == 1 ? definitions.first : group.callers.first?.record
+        let count = group.callers.count
+        let callers = group.callers.map(\.label).joined(separator: "; ")
+        return Diagnostic(
+            severity: .warning,
+            message: "\(group.callee.label) lifts \(count) caller\(count == 1 ? "" : "s") over the amplified cognitive complexity threshold (\(amplifiedThreshold)): \(callers)",
+            filePath: anchor?.filePath,
+            lineNumber: anchor?.startLine,
+            ruleId: "complexity.cross-module-amplification",
+            suggestedFix: "Split \(edge.calleeModule).\(edge.calleeName): it is what these callers have in common, and they need no change. If its complexity is justified, raise `complexity.amplifiedCognitiveThreshold`."
+        )
     }
 
     /// The edges keyed to `record` exactly, else those carrying its legacy module-and-name key.

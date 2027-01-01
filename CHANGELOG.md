@@ -2,6 +2,15 @@
 
 ### Fixed
 
+- **`complexity.cross-module-amplification` warns once per callee, at the callee, instead of once per caller.**
+  Across the 28 repositories of the dg rollout's first batch the rule fired five times, and every firing traced to
+  one complex callee: ApplesoftBASIC's `tokenize` (cognitive 37) gave `runFile`, `runProgram` and `executeDirect`
+  a warning each, which failed `--strict` in three places that needed no change. Both fixes made in the batch split
+  the callee. Callers over the threshold are now grouped by the callee that adds most to their score, and each group
+  gets one warning, on the callee's declaration (on the first caller when the callee is in a dependency), naming
+  every caller and its score: `ApplesoftBASICLib.tokenize (cognitive: 37) lifts 3 callers … runFile 41; runProgram
+  40; executeDirect 39`. Other callees in a caller's score are named beside it. Each record still carries its own
+  amplified score.
 - **A target no longer claims a directory whose name merely begins with its own.** `TargetTypeMap.target(forFile:)`
   matched a target's path as a substring, so target `Sources/A` owned `Sources/AB/x.swift` whenever `Sources/AB` was
   not itself a target, and `OtherSources/A/x.swift` too. The file took `A`'s type and module. For `trap-policy` that

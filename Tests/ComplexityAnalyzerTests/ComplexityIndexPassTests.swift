@@ -110,8 +110,84 @@ struct ComplexityIndexPassTests {
         let diag = output.diagnostics[0]
         #expect(diag.severity == .warning)
         #expect(diag.ruleId == "complexity.cross-module-amplification")
-        #expect(diag.message.contains("amplified cognitive complexity 35"))
+        #expect(diag.message.contains("doWork 35"))
         #expect(diag.message.contains("ModuleB.heavyFunc"))
+    }
+
+    // MARK: - One warning per callee, at the callee
+
+    /// In ApplesoftBASIC three simple callers of `tokenize` (cognitive 37) each got this warning, and none of them
+    /// could fix it: the cost was `tokenize`'s. Across the corpus every firing traced to the callee, and both fixes
+    /// were made there. So the warning is the callee's, once, naming the callers it lifts.
+    @Test("Callers lifted by one callee get one warning, at the callee, naming every caller and its score")
+    func oneWarningPerCalleeAtTheCallee() throws {
+        let callee = makeRecord(
+            functionName: "tokenize", moduleName: "Lib", filePath: "Sources/Lib/Lexer.swift", startLine: 26,
+            cognitiveComplexity: 37)
+        let callers = [("runFile", 4), ("runProgram", 3), ("executeDirect", 2)].enumerated().map { index, pair in
+            makeRecord(
+                functionName: pair.0, moduleName: "CLI", filePath: "Sources/CLI/Main.swift",
+                startLine: 10 * (index + 1), cognitiveComplexity: pair.1)
+        }
+        let edges = callers.map {
+            makeEdge(callerUSR: "CLI.\($0.functionName)", calleeUSR: "s:3Lib8tokenize", calleeName: "tokenize",
+                     calleeModule: "Lib", calleeCognitiveComplexity: 37)
+        }
+
+        let output = ComplexityIndexPass.amplify(
+            records: [callee] + callers, edges: edges, cognitiveThreshold: 15, amplifiedThreshold: 30,
+            moduleThresholds: [:], maxDepth: 1)
+
+        #expect(output.diagnostics.count == 1)
+        let diag = try #require(output.diagnostics.first)
+        #expect(diag.severity == .warning)
+        #expect(diag.ruleId == "complexity.cross-module-amplification")
+        #expect(diag.filePath == "Sources/Lib/Lexer.swift")
+        #expect(diag.lineNumber == 26)
+        #expect(diag.message.contains("Lib.tokenize"))
+        #expect(diag.message.contains("runFile 41"))
+        #expect(diag.message.contains("runProgram 40"))
+        #expect(diag.message.contains("executeDirect 39"))
+        #expect(output.records.first { $0.functionName == "runFile" }?.amplifiedCognitiveComplexity == 41,
+                "each caller's record still carries its own amplified score")
+    }
+
+    @Test("Callers lifted by different callees get a warning per callee")
+    func aWarningPerDistinctCallee() {
+        let a = makeRecord(functionName: "a", startLine: 1, cognitiveComplexity: 10)
+        let b = makeRecord(functionName: "b", startLine: 20, cognitiveComplexity: 10)
+        let edges = [
+            makeEdge(callerUSR: "ModuleA.a", calleeUSR: "s:x", calleeName: "parse", calleeCognitiveComplexity: 25),
+            makeEdge(callerUSR: "ModuleA.b", calleeUSR: "s:y", calleeName: "render", calleeCognitiveComplexity: 25),
+        ]
+        let output = ComplexityIndexPass.amplify(
+            records: [a, b], edges: edges, cognitiveThreshold: 15, amplifiedThreshold: 30,
+            moduleThresholds: [:], maxDepth: 1)
+
+        #expect(output.diagnostics.count == 2)
+        #expect(output.diagnostics.contains { $0.message.contains("ModuleB.parse") && $0.message.contains("a 35") })
+        #expect(output.diagnostics.contains { $0.message.contains("ModuleB.render") && $0.message.contains("b 35") })
+    }
+
+    /// A callee in a dependency has no record here, so there is nowhere in the project to put its warning but a
+    /// caller. It is still one warning for the callee, at the first caller.
+    @Test("A callee outside the project is reported once, at its first caller")
+    func calleeOutsideTheProjectAtFirstCaller() throws {
+        let first = makeRecord(functionName: "first", filePath: "Sources/ModuleA/A.swift", startLine: 7, cognitiveComplexity: 10)
+        let second = makeRecord(functionName: "second", filePath: "Sources/ModuleA/B.swift", startLine: 9, cognitiveComplexity: 10)
+        let edges = [makeEdge(callerUSR: "ModuleA.first"), makeEdge(callerUSR: "ModuleA.second")].map {
+            makeEdge(callerUSR: $0.callerUSR, calleeCognitiveComplexity: 25)
+        }
+        let output = ComplexityIndexPass.amplify(
+            records: [first, second], edges: edges, cognitiveThreshold: 15, amplifiedThreshold: 30,
+            moduleThresholds: [:], maxDepth: 1)
+
+        #expect(output.diagnostics.count == 1)
+        let diag = try #require(output.diagnostics.first)
+        #expect(diag.filePath == "Sources/ModuleA/A.swift")
+        #expect(diag.lineNumber == 7)
+        #expect(diag.message.contains("first 35"))
+        #expect(diag.message.contains("second 35"))
     }
 
     // MARK: - No diagnostic when local already exceeds threshold
@@ -546,7 +622,7 @@ struct ComplexityIndexPassTests {
 
         let message = output.diagnostics.first?.message ?? ""
         #expect(output.diagnostics.count == 1)
-        #expect(message.contains("amplified cognitive complexity 33")) // 10 + 14 + 3 × 3
+        #expect(message.contains("doWork 33")) // 10 + 14 + 3 × 3
         #expect(message.contains("ModuleB.heavy (cognitive: 14)"))
         #expect(message.contains("ModuleC.each in a loop (cognitive: 3 × 3)"))
         #expect(!message.contains("ModuleB.light"))
@@ -566,7 +642,7 @@ struct ComplexityIndexPassTests {
 
         #expect(output.diagnostics.count == 1)
         let message = output.diagnostics.first?.message ?? ""
-        #expect(message.contains("amplified cognitive complexity 35"))
+        #expect(message.contains("doWork 35"))
         #expect(message.components(separatedBy: "ModuleB.heavyFunc").count == 2) // named exactly once
     }
 }

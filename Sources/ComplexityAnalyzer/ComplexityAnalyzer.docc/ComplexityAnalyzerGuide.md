@@ -226,8 +226,25 @@ callee is considered once, however often it is called. The score is:
 Sequential steps are read one at a time, so what a reader must hold is the hardest of them, not
 their total: a command that loads, checks, and renders scores its hardest step. A call inside a
 loop is repeated work defined in another target, and each one counts. A callee called both in
-and out of a loop counts once, at its loop cost. The warning names only the callees that made
-its score, marking loop calls `in a loop (cognitive: n × 3)`.
+and out of a loop counts once, at its loop cost.
+
+**One warning per callee, reported at the callee.** Callers over the threshold are grouped by the
+callee that adds most to their score, and the group gets one warning, on that callee's
+declaration, naming every caller and its score:
+
+```
+Lib.tokenize (cognitive: 37) lifts 3 callers over the amplified cognitive complexity threshold (30):
+runFile 41; runProgram 40; executeDirect 39
+```
+
+A caller whose score has other contributors names them beside it
+(`doWork 33 (with ModuleC.each in a loop (cognitive: 3 × 3))`). When the callee is not in the
+project (a dependency) or its name is ambiguous, the warning goes on the first caller instead.
+
+Until 3.19 the warning was each caller's. Over the corpus every firing traced to one complex
+callee — ApplesoftBASIC's `tokenize` gave three simple callers three warnings, none of which they
+could fix — and every fix was made by splitting the callee. So the warning now sits where the fix
+is, and one complex function is one warning, not one per caller.
 
 It is a warning rather than a note because the shape it describes — a thin-looking function
 fronting repeated work in another target — is the one most likely to surprise a reader who only
