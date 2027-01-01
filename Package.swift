@@ -301,7 +301,7 @@ let package = Package(
         ),
         .testTarget(
             name: "QualityGateCoreTests",
-            dependencies: ["QualityGateCore"]
+            dependencies: ["QualityGateCore", "QualityGateTestKit"]
         ),
 
         // MARK: - External-input source model (SwiftSyntax adapter)
@@ -483,7 +483,7 @@ let package = Package(
         ),
         .testTarget(
             name: "UnreachableCodeAuditorTests",
-            dependencies: ["UnreachableCodeAuditor"],
+            dependencies: ["UnreachableCodeAuditor", "QualityGateTestKit"],
             exclude: ["Fixtures"]
         ),
 
@@ -976,7 +976,7 @@ let package = Package(
         ),
         .testTarget(
             name: "HIGAuditorTests",
-            dependencies: ["HIGAuditor"]
+            dependencies: ["HIGAuditor", "QualityGateTestKit"]
         ),
 
         .target(

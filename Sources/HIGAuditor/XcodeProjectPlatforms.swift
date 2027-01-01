@@ -17,11 +17,8 @@ struct XcodeProjectPlatforms: Sendable {
 
     /// A set of files compiled by one target, and the platforms that target builds for.
     struct Membership: Sendable {
-        /// Absolute, standardized path of the file, or of the directory when ``isDirectory``.
-        let path: String
-        let isDirectory: Bool
-        /// Paths under a synchronized folder that the target does not compile, relative to it.
-        let excluded: Set<String>
+        /// Which files the target compiles.
+        let files: XcodeTargetSources.Membership
         /// `nil` when the target's platform could not be determined.
         let platforms: HIGPlatform?
     }
@@ -47,7 +44,7 @@ struct XcodeProjectPlatforms: Sendable {
         var union: HIGPlatform = []
         var matched = false
         for membership in memberships {
-            guard Self.contains(membership, path: path) else { continue }
+            guard membership.files.contains(path) else { continue }
             guard let platforms = membership.platforms else { return nil }
             union.formUnion(platforms)
             matched = true
@@ -55,19 +52,7 @@ struct XcodeProjectPlatforms: Sendable {
         return matched && !union.isEmpty ? union : nil
     }
 
-    private static func contains(_ membership: Membership, path: String) -> Bool {
-        guard membership.isDirectory else { return membership.path == path }
-        let prefix = membership.path.hasSuffix("/") ? membership.path : membership.path + "/"
-        guard path.hasPrefix(prefix) else { return false }
-        return !membership.excluded.contains(String(path.dropFirst(prefix.count)))
-    }
-
     // MARK: - Discovery
-
-    /// Directories never searched for projects: build output and vendored checkouts.
-    private static let skippedDirectories: Set<String> = [
-        ".build", ".git", ".swiftpm", "DerivedData", "Pods", "Carthage", "checkouts", "node_modules",
-    ]
 
     /// Parses every `*.xcodeproj` under `root`.
     ///
@@ -76,18 +61,7 @@ struct XcodeProjectPlatforms: Sendable {
     /// not the one that builds it.
     static func discover(under root: URL) -> XcodeProjectPlatforms {
         var result = XcodeProjectPlatforms()
-        let walker = FileTreeWalker(root: root, options: [.skipsHiddenFiles])
-
-        for entry in walker {
-            guard entry.isDirectory else { continue }
-            if skippedDirectories.contains(entry.name) {
-                walker.skipDescendants()
-                continue
-            }
-            guard entry.url.pathExtension == "xcodeproj" else { continue }
-            walker.skipDescendants()
-            let url = entry.url
-            let pbxproj = url.appendingPathComponent("project.pbxproj")
+        for pbxproj in XcodeTargetSources.projectFiles(under: root) {
             if let parsed = parse(pbxproj: pbxproj) {
                 result.memberships.append(contentsOf: parsed)
                 result.projectCount += 1
@@ -101,83 +75,24 @@ struct XcodeProjectPlatforms: Sendable {
     /// Builds the membership list for one project file, or `nil` when it is not readable.
     static func parse(pbxproj: URL) -> [Membership]? {
         guard let project = PBXProjectObjects.load(pbxproj: pbxproj) else { return nil }
-        return Builder(project: project).memberships()
+        let settings = Settings(project: project)
+        return XcodeTargetSources.memberships(in: project).map {
+            Membership(files: $0, platforms: settings.targetPlatforms(id: $0.targetId))
+        }
     }
 
     // MARK: - Pbxproj reading
 
-    /// Walks the object table of a single parsed project.
-    private struct Builder {
+    /// Reads build settings from the object table of a single parsed project.
+    private struct Settings {
         let project: PBXProjectObjects
         var objects: [String: [String: Any]] { project.objects }
-
-        func memberships() -> [Membership] {
-            var out: [Membership] = []
-            for (targetId, object) in objects where object["isa"] as? String == "PBXNativeTarget" {
-                guard Self.buildsSources(productType: object["productType"] as? String) else { continue }
-                let platforms = targetPlatforms(object)
-                let sourcesPhases = sourcesPhaseIds(of: object)
-
-                out += fileMemberships(inPhases: sourcesPhases, platforms: platforms)
-
-                for groupId in object["fileSystemSynchronizedGroups"] as? [String] ?? [] {
-                    guard let path = project.absolutePath(of: groupId) else { continue }
-                    let excluded = exceptions(in: groupId, targetId: targetId, sourcesPhases: sourcesPhases)
-                    out.append(Membership(path: path, isDirectory: true, excluded: excluded, platforms: platforms))
-                }
-            }
-            return out
-        }
-
-        /// One membership per file a target's Sources build phases compile.
-        private func fileMemberships(inPhases sourcesPhases: [String], platforms: HIGPlatform?) -> [Membership] {
-            var out: [Membership] = []
-            for phaseId in sourcesPhases {
-                for buildFileId in objects[phaseId]?["files"] as? [String] ?? [] {
-                    guard let fileRef = objects[buildFileId]?["fileRef"] as? String,
-                          let path = project.absolutePath(of: fileRef) else { continue }
-                    out.append(Membership(path: path, isDirectory: false, excluded: [], platforms: platforms))
-                }
-            }
-            return out
-        }
-
-        /// Test bundles compile test sources, not the app's, and would add their own platform.
-        private static func buildsSources(productType: String?) -> Bool {
-            guard let productType else { return true }
-            return !productType.contains("unit-test") && !productType.contains("ui-testing")
-        }
-
-        private func sourcesPhaseIds(of target: [String: Any]) -> [String] {
-            (target["buildPhases"] as? [String] ?? []).filter {
-                objects[$0]?["isa"] as? String == "PBXSourcesBuildPhase"
-            }
-        }
-
-        /// Files a synchronized folder holds that this target does *not* compile.
-        private func exceptions(in groupId: String, targetId: String, sourcesPhases: [String]) -> Set<String> {
-            var excluded: Set<String> = []
-            for setId in objects[groupId]?["exceptions"] as? [String] ?? [] {
-                guard let set = objects[setId] else { continue }
-                let members = Set(set["membershipExceptions"] as? [String] ?? [])
-                switch set["isa"] as? String {
-                case "PBXFileSystemSynchronizedBuildFileExceptionSet":
-                    if set["target"] as? String == targetId { excluded.formUnion(members) }
-                case "PBXFileSystemSynchronizedGroupBuildPhaseMembershipExceptionSet":
-                    if let phase = set["buildPhase"] as? String, sourcesPhases.contains(phase) {
-                        excluded.formUnion(members)
-                    }
-                default:
-                    continue
-                }
-            }
-            return excluded
-        }
 
         // MARK: Build settings
 
         /// The union, across build configurations, of what the target builds for; `nil` if unknown.
-        private func targetPlatforms(_ target: [String: Any]) -> HIGPlatform? {
+        func targetPlatforms(id targetId: String) -> HIGPlatform? {
+            guard let target = objects[targetId] else { return nil }
             let projectSettings = settingsByConfiguration(projectConfigurationList())
             let targetSettings = settingsByConfiguration(target["buildConfigurationList"] as? String)
             var union: HIGPlatform = []

@@ -88,6 +88,13 @@ public struct IndexUnitCensus: Sendable, Equatable {
     /// copy has to look for the rest — and only in these files, since a file compiled into one
     /// module has none.
     public let sourcesInSeveralModules: Set<String>
+    /// Existing sources the store holds any unit for, current or stale.
+    ///
+    /// A file no build has compiled has no unit, so it appears in neither this set nor
+    /// ``sourcesWithoutCurrentUnit``. This set is what tells that file apart from one the index
+    /// describes: a checker that knows which files a project compiles can find the ones no
+    /// build has indexed — a target nobody built, or a platform only some builds cover.
+    public let indexedSources: Set<String>
 
     /// How many units were not read, for any reason.
     public var ignored: Int { stale + superseded + orphaned }
@@ -102,9 +109,11 @@ public struct IndexUnitCensus: Sendable, Equatable {
     ///   - orphaned: Units whose source is gone.
     ///   - sourcesWithoutCurrentUnit: Existing sources left with no current unit.
     ///   - sourcesInSeveralModules: Sources whose current units span more than one module.
+    ///   - indexedSources: Existing sources with any unit, current or stale.
     public init(
         currentOutputPaths: [String], examined: Int, stale: Int, superseded: Int, orphaned: Int,
-        sourcesWithoutCurrentUnit: [String], sourcesInSeveralModules: Set<String> = []
+        sourcesWithoutCurrentUnit: [String], sourcesInSeveralModules: Set<String> = [],
+        indexedSources: Set<String> = []
     ) {
         self.currentOutputPaths = currentOutputPaths
         self.examined = examined
@@ -113,6 +122,7 @@ public struct IndexUnitCensus: Sendable, Equatable {
         self.orphaned = orphaned
         self.sourcesWithoutCurrentUnit = sourcesWithoutCurrentUnit
         self.sourcesInSeveralModules = sourcesInSeveralModules
+        self.indexedSources = indexedSources
     }
 }
 
@@ -231,7 +241,8 @@ public enum IndexUnitCurrency {
             examined: sourceUnits.count,
             stale: stale, superseded: superseded, orphaned: orphaned,
             sourcesWithoutCurrentUnit: hasStaleUnit.subtracting(hasCurrentUnit).sorted(),
-            sourcesInSeveralModules: Set(currentModules.filter { $0.value.count > 1 }.keys))
+            sourcesInSeveralModules: Set(currentModules.filter { $0.value.count > 1 }.keys),
+            indexedSources: hasStaleUnit.union(hasCurrentUnit))
     }
 }
 

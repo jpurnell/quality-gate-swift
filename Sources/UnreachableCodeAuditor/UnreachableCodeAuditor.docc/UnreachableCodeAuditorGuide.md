@@ -131,7 +131,7 @@ note: Index store at /path/to/DataStore is older than the newest
 
 The gate never fails purely on these notes. They exist so you know when you are running on syntactic-only results.
 
-### `unreachable.index.age`, `.stale-barrier` and `.source-mismatch`
+### `unreachable.index.age`, `.stale-barrier`, `.unbuilt-targets` and `.source-mismatch`
 
 Every cross-module run says what it read before it says what it found.
 
@@ -143,6 +143,16 @@ note: Index built 2026-10-06 14:05:11, 2s newer than the newest source · 67 uni
 The first sentence is about the store as a whole: its newest unit against the newest source. That alone used to be the whole check, and it is satisfied by a store in which most units are months old -- an index store is added to by every build and pruned by none. The second sentence is the count of units that were examined one by one and set aside: *stale* (the source was edited after the unit was written), *superseded* (a newer unit exists for the same source, module and platform) or *orphaned* (the source is gone). Nothing from an ignored unit is read. The `IndexStoreInfra` guide describes the decision and what it cannot see.
 
 `unreachable.index.stale-barrier` is an error and **replaces** the cross-module findings. It is raised when the newest source is newer than the newest unit, and also -- per file -- when a source in this project has units but none that is current. In the second case the stale unit cannot simply be ignored: it held the only record of what that file references, and without it everything only that file calls would be reported as unreachable. Rebuild with `swift build --build-tests` and re-run.
+
+`unreachable.index.unbuilt-targets` is an error and **replaces** the cross-module findings too. It is raised for an Xcode project or workspace when a file one of its targets compiles has no unit in the store at all -- not a stale one, none. An Xcode index describes only what has been built: build the iOS scheme alone and a Mac-only file was never compiled, so nothing records what it calls, and everything only it calls reads as unreachable. The barrier names the targets (read from each target's Sources phases and synchronized folders; test bundles are left out) and the first few files:
+
+```
+error: 4 source files that the targets 'Spinner Mac', 'Spinner TV Top Shelf' compile have never been
+       indexed, so reachability could not be determined: MiniPlayerView.swift, OverlayScrollers.swift,
+       TranslucentWindow.swift, and 1 more.
+```
+
+Build the schemes containing those targets and re-run. A file that no target compiles is not counted: the index owes it nothing. What this cannot see is a file several platforms share whose `#if os(…)` branch for one of them has never been built -- the file has a unit, from the platform that was.
 
 `unreachable.index.source-mismatch` is a note counting findings that were withheld because the recorded line no longer mentions the symbol:
 

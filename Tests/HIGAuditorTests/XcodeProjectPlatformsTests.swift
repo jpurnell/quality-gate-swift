@@ -2,6 +2,7 @@ import Foundation
 import Testing
 @testable import HIGAuditor
 import QualityGateCore
+import QualityGateTestKit
 
 /// A watch app is not a Mac app (`AWatchAppIsNotAMacApp.md`): which platform a SwiftUI file
 /// belongs to is read from the Xcode target that compiles it, for every platform.
@@ -66,7 +67,7 @@ struct XcodeProjectPlatformsTests {
 
     @Test("A file compiled by a watchOS-only target resolves to watchOS")
     func explicitFileInWatchTarget() throws {
-        let tree = try Fixture(project: .explicit(targets: [.init(name: "Watch", sdk: "watchos", files: ["Watch/WatchApp.swift"])]),
+        let tree = try XcodeProjectFixture(project: .explicit(targets: [.init(name: "Watch", sdk: "watchos", files: ["Watch/WatchApp.swift"])]),
                                sources: ["Watch/WatchApp.swift", "Other/Stray.swift"])
         defer { tree.remove() }
         let projects = XcodeProjectPlatforms.discover(under: tree.root)
@@ -77,7 +78,7 @@ struct XcodeProjectPlatformsTests {
 
     @Test("A synchronized folder gives every file in it, minus the target's exceptions")
     func synchronizedFolder() throws {
-        let tree = try Fixture(
+        let tree = try XcodeProjectFixture(
             project: .synchronized(targets: [.init(name: "TV", sdk: "appletvos", files: [])],
                                    folder: "TV", exceptions: ["Info.plist", "Skip/Hidden.swift"]),
             sources: ["TV/TVApp.swift", "TV/Skip/Hidden.swift"])
@@ -89,7 +90,7 @@ struct XcodeProjectPlatformsTests {
 
     @Test("A file in a watch target and a Mac target is audited for both")
     func sharedFileIsUnion() throws {
-        let tree = try Fixture(
+        let tree = try XcodeProjectFixture(
             project: .explicit(targets: [
                 .init(name: "Watch", sdk: "watchos", files: ["Shared/Row.swift"]),
                 .init(name: "Mac", sdk: "macosx", files: ["Shared/Row.swift"]),
@@ -102,7 +103,7 @@ struct XcodeProjectPlatformsTests {
 
     @Test("One undeterminable target makes the whole answer unknown")
     func unknownTargetPoisonsUnion() throws {
-        let tree = try Fixture(
+        let tree = try XcodeProjectFixture(
             project: .explicit(targets: [
                 .init(name: "Watch", sdk: "watchos", files: ["Shared/Row.swift"]),
                 .init(name: "Mystery", sdk: "auto", files: ["Shared/Row.swift"]),
@@ -115,7 +116,7 @@ struct XcodeProjectPlatformsTests {
 
     @Test("Test bundles do not add their platform to the app's files")
     func testTargetsIgnored() throws {
-        let tree = try Fixture(
+        let tree = try XcodeProjectFixture(
             project: .explicit(targets: [
                 .init(name: "Watch", sdk: "watchos", files: ["W/App.swift"]),
                 .init(name: "WatchTests", sdk: "macosx", files: ["W/App.swift"],
@@ -129,7 +130,7 @@ struct XcodeProjectPlatformsTests {
 
     @Test("A project-level SDKROOT is inherited by a target that sets none")
     func projectLevelSettingInherited() throws {
-        let tree = try Fixture(
+        let tree = try XcodeProjectFixture(
             project: .explicit(projectSettings: ["SDKROOT": "xros"],
                                targets: [.init(name: "Vision", sdk: nil, files: ["V/App.swift"])]),
             sources: ["V/App.swift"])
@@ -140,7 +141,7 @@ struct XcodeProjectPlatformsTests {
 
     @Test("An unparseable project is counted, not fatal")
     func unreadableProject() throws {
-        let tree = try Fixture(project: .raw("this is not a plist {{{"), sources: ["A.swift"])
+        let tree = try XcodeProjectFixture(project: .raw("this is not a plist {{{"), sources: ["A.swift"])
         defer { tree.remove() }
         let projects = XcodeProjectPlatforms.discover(under: tree.root)
         #expect(projects.unreadableProjectCount == 1)
@@ -239,7 +240,7 @@ struct XcodeProjectPlatformsTests {
 
     @Test("check() resolves a watch-only Xcode project with no Package.swift")
     func endToEnd() async throws {
-        let tree = try Fixture(
+        let tree = try XcodeProjectFixture(
             project: .explicit(targets: [.init(name: "Spinner", sdk: "watchos", files: ["Spinner Watch/SpinnerWatchApp.swift"])]),
             rawSources: ["Spinner Watch/SpinnerWatchApp.swift": appSource])
         defer { tree.remove() }
@@ -251,100 +252,5 @@ struct XcodeProjectPlatformsTests {
         #expect(!ids.contains("hig.menu-commands"))
         #expect(ids.contains("hig-auditor.platform-source"), "the resolution must be visible, not silent")
         #expect(result.status == .passed)
-    }
-}
-
-// MARK: - Fixture
-
-private struct FixtureTarget {
-    let name: String
-    let sdk: String?
-    let files: [String]
-    var productType = "com.apple.product-type.application"
-}
-
-private enum FixtureProject {
-    case explicit(projectSettings: [String: String] = [:], targets: [FixtureTarget])
-    case synchronized(targets: [FixtureTarget], folder: String, exceptions: [String])
-    case raw(String)
-}
-
-/// A throwaway directory holding a `.xcodeproj` and the sources it names.
-private struct Fixture {
-    let root: URL
-
-    init(project: FixtureProject, sources: [String] = [], rawSources: [String: String] = [:]) throws {
-        root = FileManager.default.temporaryDirectory.appendingPathComponent("hig-xcode-\(UUID().uuidString)")
-        let proj = root.appendingPathComponent("App.xcodeproj")
-        try FileManager.default.createDirectory(at: proj, withIntermediateDirectories: true)
-        try Self.render(project).write(to: proj.appendingPathComponent("project.pbxproj"), atomically: true, encoding: .utf8)
-        var all: [String: String] = [:]
-        for source in sources { all[source] = "import SwiftUI\n" }
-        all.merge(rawSources) { _, new in new }
-        for (relative, text) in all {
-            let url = root.appendingPathComponent(relative)
-            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try text.write(to: url, atomically: true, encoding: .utf8)
-        }
-    }
-
-    func path(_ relative: String) -> String { root.appendingPathComponent(relative).path }
-    func remove() { try? FileManager.default.removeItem(at: root) } // silent: temp-dir cleanup in a test
-
-    private static func q(_ s: String) -> String { "\"" + s.replacingOccurrences(of: "\"", with: "\\\"") + "\"" }
-
-    private static func settings(_ pairs: [String: String]) -> String {
-        pairs.sorted { $0.key < $1.key }.map { "\($0.key) = \(q($0.value));" }.joined(separator: " ")
-    }
-
-    /// Old-style property list, the format Xcode writes.
-    private static func render(_ project: FixtureProject) -> String {
-        let (projectSettings, targets, folder, exceptions): ([String: String], [FixtureTarget], String?, [String])
-        switch project {
-        case .raw(let text): return text
-        case .explicit(let s, let t): (projectSettings, targets, folder, exceptions) = (s, t, nil, [])
-        case .synchronized(let t, let f, let e): (projectSettings, targets, folder, exceptions) = ([:], t, f, e)
-        }
-
-        var objects: [String] = []
-        var groupChildren: [String] = []
-        objects.append("PROJCFG = { isa = XCBuildConfiguration; name = Debug; buildSettings = { \(settings(projectSettings)) }; };")
-        objects.append("PROJLIST = { isa = XCConfigurationList; buildConfigurations = (PROJCFG); };")
-        objects.append("PROJECT = { isa = PBXProject; buildConfigurationList = PROJLIST; mainGroup = MAIN; targets = (\(targets.indices.map { "T\($0)" }.joined(separator: ", "))); };")
-
-        var fileIds: [String: String] = [:]
-        for (i, target) in targets.enumerated() {
-            var s: [String: String] = [:]
-            if let sdk = target.sdk { s["SDKROOT"] = sdk }
-            objects.append("T\(i)CFG = { isa = XCBuildConfiguration; name = Debug; buildSettings = { \(settings(s)) }; };")
-            objects.append("T\(i)LIST = { isa = XCConfigurationList; buildConfigurations = (T\(i)CFG); };")
-
-            var buildFiles: [String] = []
-            for file in target.files {
-                let ref = fileIds[file] ?? "REF\(fileIds.count)"
-                if fileIds[file] == nil {
-                    fileIds[file] = ref
-                    objects.append("\(ref) = { isa = PBXFileReference; path = \(q(file)); sourceTree = SOURCE_ROOT; };")
-                    groupChildren.append(ref)
-                }
-                let bf = "T\(i)BF\(buildFiles.count)"
-                objects.append("\(bf) = { isa = PBXBuildFile; fileRef = \(ref); };")
-                buildFiles.append(bf)
-            }
-            objects.append("T\(i)SRC = { isa = PBXSourcesBuildPhase; files = (\(buildFiles.joined(separator: ", "))); };")
-
-            var extra = ""
-            if let folder {
-                objects.append("SYNC\(i) = { isa = PBXFileSystemSynchronizedRootGroup; path = \(q(folder)); sourceTree = \"<group>\"; exceptions = (EXC\(i)); };")
-                objects.append("EXC\(i) = { isa = PBXFileSystemSynchronizedBuildFileExceptionSet; membershipExceptions = (\(exceptions.map(q).joined(separator: ", "))); target = T\(i); };")
-                groupChildren.append("SYNC\(i)")
-                extra = "fileSystemSynchronizedGroups = (SYNC\(i));"
-            }
-            objects.append("T\(i) = { isa = PBXNativeTarget; name = \(q(target.name)); productType = \(q(target.productType)); buildConfigurationList = T\(i)LIST; buildPhases = (T\(i)SRC); \(extra) };")
-        }
-        objects.append("MAIN = { isa = PBXGroup; sourceTree = \"<group>\"; children = (\(groupChildren.joined(separator: ", "))); };")
-
-        return "// !$*UTF8*$!\n{ archiveVersion = 1; classes = {}; objectVersion = 77; rootObject = PROJECT; objects = {\n"
-            + objects.joined(separator: "\n") + "\n}; }\n"
     }
 }

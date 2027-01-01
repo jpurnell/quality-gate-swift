@@ -128,6 +128,27 @@ struct IndexUnitCurrencyTests {
         #expect(census.sourcesWithoutCurrentUnit == ["/pkg/A.swift"])
     }
 
+    /// A file no build has compiled has no unit at all, so it is in neither list above. The census
+    /// still has to say which sources it *has* seen, or a reader cannot tell that file from one
+    /// the index describes.
+    @Test("every existing source with a unit, current or stale, is listed as indexed; a deleted one is not")
+    func censusListsIndexedSources() {
+        let units = [
+            unit("A.o-1", Self.august, main: "/pkg/A.swift"),
+            unit("B.o-1", Self.today, main: "/pkg/B.swift"),
+            unit("Gone.o-1", Self.today, main: "/pkg/Gone.swift"),
+        ]
+        let census = IndexUnitCurrency.census(units: units) { path in
+            switch path {
+            case "/pkg/A.swift": Self.yesterday
+            case "/pkg/B.swift": Self.august
+            default: nil
+            }
+        }
+
+        #expect(census.indexedSources == ["/pkg/A.swift", "/pkg/B.swift"])
+    }
+
     /// A deleted file is not a hole in the index. Nothing can be anchored to it and nothing in
     /// the current source is left undescribed by ignoring it.
     @Test("an orphaned unit is ignored without reporting its source as undescribed")

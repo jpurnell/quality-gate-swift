@@ -302,6 +302,54 @@ struct UnitProvenanceTests {
         #expect(outcome.diagnostics.first?.ruleId == "unreachable.index.age")
     }
 
+    /// The index describes only what has been built. An Xcode project with a Mac target and an
+    /// iOS target, of which only iOS was built, holds no unit for a Mac-only file — not a stale
+    /// one, none — so the census's stale list cannot see it, and whatever only the Mac code calls
+    /// is reported as unreachable. In KEXPPower that was six live symbols.
+    @Test("a file a target compiles but no build has indexed replaces the findings with a barrier naming the target")
+    func unbuiltTargetIsABarrier() throws {
+        let census = IndexUnitCensus(
+            currentOutputPaths: ["/b/a.o"], examined: 1, stale: 0, superseded: 0, orphaned: 0,
+            sourcesWithoutCurrentUnit: [], indexedSources: ["/pkg/App/App.swift"])
+        let outcome = UnreachableCodeAuditor.unitProvenance(
+            located: located, census: census,
+            projectSources: ["/pkg/App/App.swift", "/pkg/Mac/MacApp.swift", "/pkg/Mac/Menu.swift", "/pkg/Scripts/Stray.swift"],
+            compilingTargets: { path in
+                switch path {
+                case "/pkg/App/App.swift": ["Spinner"]
+                case "/pkg/Mac/MacApp.swift", "/pkg/Mac/Menu.swift": ["Spinner Mac"]
+                default: []
+                }
+            })
+
+        #expect(outcome.shouldRun == false)
+        let barrier = try #require(outcome.diagnostics.first)
+        #expect(outcome.diagnostics.count == 1)
+        #expect(barrier.severity == .error)
+        #expect(barrier.ruleId == "unreachable.index.unbuilt-targets")
+        #expect(barrier.message.contains("Spinner Mac"))
+        #expect(barrier.message.contains("MacApp.swift"))
+        #expect(barrier.message.contains("Menu.swift"))
+        #expect(barrier.message.contains("Stray.swift") == false, "a file no target compiles is not a gap")
+        #expect(barrier.message.contains("Spinner,") == false, "a built target is not named")
+    }
+
+    /// A file that is in the project folder but in no target is never compiled, so the index
+    /// owes it nothing: refusing over it would refuse every run of a project that keeps one.
+    @Test("a file no target compiles, or one the index has seen, does not raise the barrier")
+    func indexedOrUncompiledIsNotABarrier() {
+        let census = IndexUnitCensus(
+            currentOutputPaths: ["/b/a.o"], examined: 1, stale: 0, superseded: 0, orphaned: 0,
+            sourcesWithoutCurrentUnit: [], indexedSources: ["/pkg/App/App.swift"])
+        let outcome = UnreachableCodeAuditor.unitProvenance(
+            located: located, census: census,
+            projectSources: ["/pkg/App/App.swift", "/pkg/Scripts/Stray.swift"],
+            compilingTargets: { $0 == "/pkg/App/App.swift" ? ["Spinner"] : [] })
+
+        #expect(outcome.shouldRun)
+        #expect(outcome.diagnostics.first?.ruleId == "unreachable.index.age")
+    }
+
     @Test("a store whose units could not be examined is read, and the note says how")
     func unexaminedStoreIsReadAndSaysSo() {
         let outcome = UnreachableCodeAuditor.unitProvenance(

@@ -10,6 +10,22 @@
   attribution. Paths now match on directory boundaries. A target path's spelling no longer matters (`./Sources/A/`
   is `Sources/A`), and a target rooted at the package (`.`) owns every file below any more specific target. Found by
   the QualityGateCore mutation cleanup.
+- **`unreachable` no longer reports code as dead because a platform was never built.** An Xcode index describes
+  only what has been built. In KEXPPower, with only the iOS scheme built, the checker reported 7 live symbols whose
+  only callers were in the Mac app and the tvOS Top Shelf extension. Those files had no index entry at all, stale or
+  otherwise, so the stale-index barrier could not see them. Now, for an Xcode project or workspace, a file that a
+  target compiles but the index has never seen raises `unreachable.index.unbuilt-targets`, an error that replaces the
+  cross-module findings and names the targets to build. On the same index the checker now names `Spinner Mac` and
+  `Spinner TV Top Shelf`; once those two were built, it passed with nothing flagged.
+
+### Added
+
+- **`QualityGateCore.XcodeTargetSources`: which targets compile each file**, read from every `.xcodeproj` under a
+  root (Sources phases and synchronized folders, minus exceptions; test bundles left out). The HIG auditor's
+  platform resolution now reads target membership through it rather than its own copy.
+- **`IndexUnitCensus.indexedSources`**: every existing source the store holds any unit for, current or stale.
+- **`QualityGateTestKit.XcodeProjectFixture`**: a throwaway directory holding a `.xcodeproj`, moved from the HIG
+  tests so other suites can build one.
 
 ### Changed
 

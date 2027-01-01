@@ -173,7 +173,8 @@ public struct UnreachableCodeAuditor: QualityChecker, Sendable {
                 throw error
             }
             let examined = Self.unitProvenance(
-                located: located2, census: session.unitCensus, projectSources: swiftFiles)
+                located: located2, census: session.unitCensus, projectSources: swiftFiles,
+                compilingTargets: Self.compilingTargets(kind: kind))
             diagnostics.append(contentsOf: examined.diagnostics)
             guard examined.shouldRun else { throw SkipMarker.skipped }
             let targetTypeByModule = Self.targetTypeByModule(kind: kind)
@@ -295,11 +296,15 @@ public struct UnreachableCodeAuditor: QualityChecker, Sendable {
     ///   - census: The session's unit census, or `nil` when the units could not be examined.
     ///   - projectSources: The files this checker reads — the project's own, after exclusions.
     ///     A source the index no longer describes is a barrier only when it is one of these.
+    ///   - compilingTargets: The names of the targets that compile a file. An Xcode project
+    ///     answers from its project file; anything else answers no targets, and the check it
+    ///     feeds — a compiled file no build has indexed — does not apply.
     /// - Returns: The diagnostics to emit, and whether the index may be read.
     static func unitProvenance(
         located: StoreLocator.LocatedStore,
         census: IndexUnitCensus?,
-        projectSources: [String]
+        projectSources: [String],
+        compilingTargets: (String) -> [String] = { _ in [] }
     ) -> (diagnostics: [Diagnostic], shouldRun: Bool) {
         guard case .measured(let freshness)? = located.measurement else {
             // An asserted store: nothing was measured before, and nothing is claimed now.
@@ -309,12 +314,12 @@ public struct UnreachableCodeAuditor: QualityChecker, Sendable {
             return ([freshness.coverageNote(checkerId: checkerId, census: nil)], true)
         }
 
+        // The compiler records the path it was given and the walker the path it found;
+        // only their resolved forms are comparable.
+        func resolved(_ path: String) -> String {
+            URL(fileURLWithPath: path).resolvingSymlinksInPath().path
+        }
         if !census.sourcesWithoutCurrentUnit.isEmpty {
-            // The compiler records the path it was given and the walker the path it found;
-            // only their resolved forms are comparable.
-            func resolved(_ path: String) -> String {
-                URL(fileURLWithPath: path).resolvingSymlinksInPath().path
-            }
             let own = Set(projectSources.map(resolved))
             let undescribed = census.sourcesWithoutCurrentUnit.filter { own.contains(resolved($0)) }
             if !undescribed.isEmpty {
@@ -326,7 +331,73 @@ public struct UnreachableCodeAuditor: QualityChecker, Sendable {
                 )], false)
             }
         }
+
+        // Ordered after the stale barrier: a file edited since it was indexed is the more
+        // specific fact, and rebuilding for it may index the rest as well.
+        let indexed = Set(census.indexedSources.map(resolved))
+        var unbuilt: [String: [String]] = [:]
+        for source in projectSources where !indexed.contains(resolved(source)) {
+            for target in compilingTargets(source) { unbuilt[target, default: []].append(source) }
+        }
+        if !unbuilt.isEmpty {
+            return ([unbuiltTargetsBarrier(unbuilt, storeURL: located.url)], false)
+        }
         return ([freshness.coverageNote(checkerId: checkerId, census: census)], true)
+    }
+
+    /// The barrier for files a target compiles that no build has indexed.
+    ///
+    /// An index describes what has been built, and no more. An Xcode project with an iOS app
+    /// and a Mac app, of which only the iOS scheme was built since the index was last cleared,
+    /// holds no unit for a Mac-only file: not a stale one, none. Nothing then records what that
+    /// file calls, and everything only it calls reads as unreachable. In KEXPPower that was six
+    /// live symbols, all of them called from the Mac or tvOS app.
+    ///
+    /// - Parameters:
+    ///   - unbuilt: Target names, and the project files each compiles that have no unit.
+    ///   - storeURL: The store, named so the reader can inspect it.
+    /// - Returns: An error-severity diagnostic naming the targets and the first few files.
+    static func unbuiltTargetsBarrier(_ unbuilt: [String: [String]], storeURL: URL) -> Diagnostic {
+        let targets = unbuilt.keys.sorted()
+        let files = Set(unbuilt.values.joined()).sorted()
+        let shown = files.prefix(3).map { ($0 as NSString).lastPathComponent }.joined(separator: ", ")
+        let more = files.count > 3 ? ", and \(files.count - 3) more" : ""
+        let count = files.count == 1 ? "1 source file" : "\(files.count) source files"
+        let named = targets.map { "'\($0)'" }.joined(separator: ", ")
+        return Diagnostic(
+            severity: .error,
+            message: """
+                \(count) that \(targets.count == 1 ? "the target" : "the targets") \(named) \
+                \(targets.count == 1 ? "compiles have" : "compile have") never been indexed, so \
+                reachability could not be determined: \(shown)\(more). The index at \
+                \(storeURL.path) describes only what has been built, and whatever only these \
+                files reference would be reported as unreachable.
+                """,
+            ruleId: "\(checkerId).index.unbuilt-targets",
+            suggestedFix: """
+                Build the schemes that contain \(targets.count == 1 ? "that target" : "those targets") \
+                — in Xcode, or `xcodebuild -scheme <name> -destination 'generic/platform=<platform>' build` \
+                — and re-run. A target nobody builds any more belongs out of the project.
+                """
+        )
+    }
+
+    /// Which targets compile a file, for the project kinds that say.
+    ///
+    /// An Xcode project or workspace answers from the project files under its root. A SwiftPM
+    /// package's index is built by this checker from every target, so it has no unbuilt
+    /// target to find, and a plain directory has no targets at all.
+    ///
+    /// - Parameter kind: The detected project kind.
+    /// - Returns: A lookup from file path to target names.
+    static func compilingTargets(kind: ProjectKind) -> @Sendable (String) -> [String] {
+        switch kind {
+        case .xcode, .xcworkspace:
+            let sources = XcodeTargetSources.discover(under: kind.rootURL)
+            return { sources.targets(compiling: $0) }
+        case .swiftPM, .plain:
+            return { _ in [] }
+        }
     }
 
     /// Build the Xcode project / workspace via `xcodebuild` and return a
