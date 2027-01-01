@@ -148,7 +148,7 @@ public enum RegexStructure {
     }
 
     static func overlaps(_ alternatives: [[Item]]) -> Bool {
-        guard alternatives.count > 1 else { return false }
+        // A single alternative has no second to pair with: the inner slice is empty.
         for (index, first) in alternatives.enumerated() {
             for second in alternatives[(index + 1)...] where overlap(first, second) {
                 return true
@@ -230,8 +230,8 @@ struct PatternParser {
     /// The whole pattern as one sequence of items, or `nil` if it is malformed.
     mutating func parseAll() -> [Item]? {
         guard let alternatives = parseAlternatives(depth: 0), index == characters.count else { return nil }
-        // A top-level alternation is examined as a group nobody quantified.
-        guard alternatives.count > 1 else { return alternatives.first ?? [] }
+        // A top-level alternation is examined as a group nobody quantified; with one
+        // alternative, flattening is that alternative.
         return alternatives.flatMap { $0 }
     }
 

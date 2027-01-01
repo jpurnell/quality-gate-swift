@@ -219,13 +219,17 @@ public struct BaselineLedger: Sendable, Equatable {
         let pending = direct.pending
 
         var unresolved: [String] = []
-        // Longest first, so a root nested inside another revealed root wins.
-        let roots = recordedRoots.sorted { $0.count > $1.count }
         for index in pending {
             guard let path = records[index].filePath else { continue }
             let components = URL(fileURLWithPath: path).pathComponents
-            if let root = roots.first(where: { components.count > $0.count && components.starts(with: $0) }) {
-                resolved[index] = components.dropFirst(root.count).joined(separator: "/")
+            // The longest revealed root containing the path, so a root nested inside another
+            // revealed root wins. Two roots of one length cannot both be prefixes of it.
+            let depth = recordedRoots
+                .filter { components.count > $0.count && components.starts(with: $0) }
+                .map(\.count)
+                .max()
+            if let depth {
+                resolved[index] = components.dropFirst(depth).joined(separator: "/")
             } else {
                 unresolved.append(path)
             }
@@ -277,8 +281,8 @@ public struct BaselineLedger: Sendable, Equatable {
         of path: String, under root: URL
     ) -> (relative: String, recordedRoot: [String])? {
         let components = URL(fileURLWithPath: path).pathComponents
-        guard components.count > 1 else { return nil }
-        for dropped in 1..<components.count {
+        // Every index but the first: dropping nothing would keep the leading `/`.
+        for dropped in components.indices.dropFirst() {
             let relative = components.dropFirst(dropped).joined(separator: "/")
             let candidate = root.appendingPathComponent(relative).path
             var isDirectory: ObjCBool = false

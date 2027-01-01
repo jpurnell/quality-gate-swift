@@ -458,6 +458,9 @@ public enum CheckerSelection {
     }
 
     /// Levenshtein distance between two ids, computed iteratively over two rows.
+    ///
+    /// Also what ``UnknownConfigurationKeys/nearestKey(to:in:)`` measures with, so a
+    /// misspelt checker id and a misspelt configuration key are judged by one function.
     static func editDistance(_ lhs: String, _ rhs: String) -> Int {
         let left = Array(lhs)
         let right = Array(rhs)
@@ -466,7 +469,6 @@ public enum CheckerSelection {
         var previous = Array(0...right.count)
         for (row, leftCharacter) in left.enumerated() {
             var current = [row + 1]
-            current.reserveCapacity(right.count + 1)
             for (column, rightCharacter) in right.enumerated() {
                 let substitution = previous[column] + (leftCharacter == rightCharacter ? 0 : 1)
                 current.append(min(substitution, previous[column + 1] + 1, current[column] + 1))

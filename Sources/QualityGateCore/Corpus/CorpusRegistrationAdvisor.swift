@@ -90,8 +90,8 @@ extension CorpusAdvisory {
     }
 
     private static func block(_ body: String) -> String {
-        let rule = String(repeating: "─", count: 42)
-        return "\n── Corpus \(rule.prefix(32))\n\(body)\n"
+        let rule = String(repeating: "─", count: 32)
+        return "\n── Corpus \(rule)\n\(body)\n"
     }
 }
 

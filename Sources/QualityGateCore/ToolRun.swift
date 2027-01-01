@@ -23,12 +23,13 @@ public struct MachineLoad: Sendable, Equatable, CustomStringConvertible {
 
     /// The machine's load now, or `nil` where the system will not report one.
     public static func current() -> MachineLoad? {
-        var samples = [Double](repeating: 0, count: 3)
-        guard getloadavg(&samples, 3) >= 1, let first = samples.first, first.isFinite else {
+        // Only the one-minute figure is read, so only one sample is asked for.
+        var oneMinute = 0.0
+        guard getloadavg(&oneMinute, 1) == 1, oneMinute.isFinite else {
             return nil
         }
         return MachineLoad(
-            oneMinute: first, activeProcessors: ProcessInfo.processInfo.activeProcessorCount)
+            oneMinute: oneMinute, activeProcessors: ProcessInfo.processInfo.activeProcessorCount)
     }
 
     /// The load as a report line states it: the figure, the cores, and the figure per core.

@@ -262,8 +262,9 @@ extension CorpusLocation {
     static func resolvingLinks(_ url: URL) -> URL {
         var existing = url.standardizedFileURL
         var remainder: [String] = []
-        while existing.pathComponents.count > 1,
-              !FileManager.default.fileExists(atPath: existing.path) { // SAFETY: read-only probe of a path resolved by CorpusLocation
+        // At most one step per component below `/`, which always exists.
+        for _ in existing.pathComponents.dropFirst() {
+            guard !FileManager.default.fileExists(atPath: existing.path) else { break } // SAFETY: read-only probe of a path resolved by CorpusLocation
             remainder.append(existing.lastPathComponent)
             existing = existing.deletingLastPathComponent()
         }

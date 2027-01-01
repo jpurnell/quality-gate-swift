@@ -1,5 +1,24 @@
 ## [Unreleased]
 
+### Changed
+
+- **QualityGateCore's tests now fail when its code is wrong, measured by mutation.** The first full `mutation` run
+  on `QualityGateCore` scored 0.767: 255 mutants survived, and 123 more sat on 90 lines that no test executed. No survivor
+  turned out to be a bug. Each was a missing boundary, negative or exact-value test. 40 new `*MutationTests.swift` suites
+  (191 tests) kill 209 of the 255 survivors, each verified by applying its mutant by hand, and execute all 90 of
+  those lines. QualityGateCore's suite went from 753 to 944 tests.
+- **32 survivors were sites where a mutation could not change behaviour, and the code was simplified to remove
+  them.** None of these changes alter behaviour:
+  - the two Levenshtein implementations are merged into `CheckerSelection.editDistance`;
+  - capacity hints no input can observe are dropped, as is a private `Duration.zero` that repeated the standard library's;
+  - guards already implied by an empty range, and sorts whose order nothing reads, are removed;
+  - `MachineLoad.current()` asks `getloadavg` for the one sample it reads. The old three-sample call accepted a
+    four-sample mutant that overflowed its buffer, and only the OS's cap of three hid it;
+  - `Configuration.effectiveWorkers(configured:processorCount:)` is split out, so the one-worker floor can be tested.
+- **12 survivors are acknowledged as equivalent** in `.quality-gate-mutation-equivalents.json`, each with its proof:
+  mostly sorts over unique keys, where `<` and `<=` never meet a tie. Two git timeouts (30 s → 31 s) are left as survivors:
+  a longer timeout is a real change that no test can observe, not an equivalent.
+
 ## [3.18.0] - 2026-12-31
 
 ### Added

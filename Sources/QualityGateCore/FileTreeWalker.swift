@@ -175,7 +175,7 @@ public final class FileTreeWalker: Sequence, IteratorProtocol {
     }
 
     /// Whether a listing failed because the directory does not exist.
-    private static func isMissing(_ error: Error) -> Bool {
+    static func isMissing(_ error: Error) -> Bool {
         if let cocoa = error as? CocoaError {
             return cocoa.code == .fileReadNoSuchFile || cocoa.code == .fileNoSuchFile
         }

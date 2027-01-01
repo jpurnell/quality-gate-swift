@@ -145,7 +145,6 @@ public enum CheckerFingerprint {
 
     private static func hexString<D: Sequence>(_ digest: D) -> String where D.Element == UInt8 {
         var out = ""
-        out.reserveCapacity(64)
         for byte in digest {
             out.append(hexDigits[Int(byte >> 4)])
             out.append(hexDigits[Int(byte & 0x0F)])

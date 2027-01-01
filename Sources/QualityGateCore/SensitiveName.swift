@@ -459,8 +459,11 @@ public enum SensitiveName {
     // MARK: - Internals
 
     /// The term spelled by `run` less one plural `s`.
+    ///
+    /// A lone `s` looks up the empty spelling, which no term has: every built-in term is
+    /// non-empty and ``classify(_:restrictedTo:additionalTerms:)`` drops an empty configured one.
     private static func pluralLookup(_ run: String, in index: [String: Term]) -> Term? {
-        guard run.count > 1, run.hasSuffix("s") else { return nil }
+        guard run.hasSuffix("s") else { return nil }
         return index[String(run.dropLast())]
     }
 
@@ -472,10 +475,11 @@ public enum SensitiveName {
         // Longest strong run ending at the head wins: `sessionId` is a session id, not a session.
         // A plural head does not count: `inputTokens` is a count of LLM tokens far more often
         // than a collection of credentials (`TheSecretsAreInFilesNobodyWrote` §2, `maxTokens`).
-        let candidates = matches.filter {
+        // Matches ending at one word are appended shortest first (the run grows leftward), so
+        // the last candidate is the longest.
+        let longest = matches.last {
             $0.term.strength == .strong && !$0.isPlural && $0.wordRange.upperBound == headEnd
         }
-        let longest = candidates.max { $0.wordRange.count < $1.wordRange.count }
         return longest?.term.category
     }
 

@@ -109,33 +109,13 @@ public struct UnknownConfigurationKeys: Error, Equatable, Sendable {
         // `documentedRenames` above for why a shorter match is not always the right one.
         let contained = known
             .filter { $0.lowercased().contains(lowered) || lowered.contains($0.lowercased()) }
-            .sorted { $0.count < $1.count }
-        if contained.count == 1 { return contained[0] }
-        if contained.count > 1 { return nil }
+        guard contained.isEmpty else { return contained.count == 1 ? contained.first : nil }
 
         let scored = known
-            .map { (key: $0, distance: editDistance(lowered, $0.lowercased())) }
+            .map { (key: $0, distance: CheckerSelection.editDistance(lowered, $0.lowercased())) }
             .filter { $0.distance <= max(2, written.count / 3) }
             .sorted { ($0.distance, $0.key) < ($1.distance, $1.key) }
         return scored.first?.key
-    }
-
-    /// Levenshtein distance, iterative and allocation-light.
-    static func editDistance(_ a: String, _ b: String) -> Int {
-        let first = Array(a), second = Array(b)
-        if first.isEmpty { return second.count }
-        if second.isEmpty { return first.count }
-        var previous = Array(0...second.count)
-        var current = [Int](repeating: 0, count: second.count + 1)
-        for i in 1...first.count {
-            current[0] = i
-            for j in 1...second.count {
-                let substitution = previous[j - 1] + (first[i - 1] == second[j - 1] ? 0 : 1)
-                current[j] = min(previous[j] + 1, current[j - 1] + 1, substitution)
-            }
-            swap(&previous, &current)
-        }
-        return previous[second.count]
     }
 
     /// Builds the error for a set of keys found in a file.

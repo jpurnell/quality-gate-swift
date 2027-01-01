@@ -126,8 +126,8 @@ public enum SwiftLintImporter {
     static func customRules(from value: Any?) -> [CustomRuleConfig] {
         guard let rules = value as? [String: Any] else { return [] }
         var translated: [CustomRuleConfig] = []
-        for (name, body) in rules.sorted(by: { $0.key < $1.key }) {
-            guard let fields = body as? [String: Any],
+        for name in rules.keys.sorted() {
+            guard let fields = rules[name] as? [String: Any],
                   let pattern = fields["regex"] as? String else { continue }
             let severity: Diagnostic.Severity =
                 (fields["severity"] as? String) == "error" ? .error : .warning

@@ -2475,11 +2475,24 @@ public struct Configuration: Sendable, Codable, Equatable {
 
     /// The effective number of workers, either from config or computed.
     public var effectiveWorkers: Int {
-        if let workers = parallelWorkers {
-            return max(1, workers)
+        Self.effectiveWorkers(configured: parallelWorkers, processorCount: ProcessInfo.processInfo.processorCount)
+    }
+
+    /// The worker count for a configured value and a processor count: the configured value
+    /// when set, otherwise 80% of the processors, and never fewer than one either way.
+    ///
+    /// Separate from ``effectiveWorkers`` so the one-processor floor can be examined on a
+    /// machine that has many.
+    ///
+    /// - Parameters:
+    ///   - configured: `parallelWorkers` as configured, or `nil` when unset.
+    ///   - processorCount: The processors the machine has.
+    /// - Returns: The number of workers to use, at least 1.
+    static func effectiveWorkers(configured: Int?, processorCount: Int) -> Int {
+        if let configured {
+            return max(1, configured)
         }
-        let cores = ProcessInfo.processInfo.processorCount
-        return max(1, Int(Double(cores) * 0.8))
+        return max(1, Int(Double(processorCount) * 0.8))
     }
 
     /// Whether a specific checker is enabled.

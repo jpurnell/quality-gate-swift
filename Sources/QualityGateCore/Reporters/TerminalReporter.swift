@@ -130,10 +130,12 @@ public struct TerminalReporter: Reporter, Sendable {
             // still recorded. A tick there would sit over an unexamined majority. Neither
             // pass nor fail is true: the run did not answer the question, and saying so is
             // the only honest verdict.
-            let unreached = truncation?.unreached.count ?? 0
-            output.write(
-                "⚠️  Quality Gate: INCOMPLETE (\(stoppedAt ?? "run stopped early")"
-                + ", \(unreached) checker(s) never ran)\n")
+            // `.incomplete` is only returned for a truncated run, so the fallback is the
+            // wording for a verdict that arrives without its record, not a count of zero.
+            let reason = truncation.map {
+                "run stopped at [\($0.stoppedAt)], \($0.unreached.count) checker(s) never ran"
+            } ?? "run stopped early"
+            output.write("⚠️  Quality Gate: INCOMPLETE (\(reason))\n")
         }
     }
 

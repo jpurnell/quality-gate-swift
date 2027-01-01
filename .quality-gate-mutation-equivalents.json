@@ -19,6 +19,66 @@
       "fileDigest" : "b09bc2fde5f5aa5124412c84c802d71072a56bd145c8672955c4880bd1bb5154",
       "justification" : "At count == capacity the trim removes count - capacity = 0 elements, so trimming on equality changes nothing.",
       "mutant" : "Sources\/MutationAuditor\/MutantTiming.swift:27:26:boundary:>="
+    },
+    {
+      "fileDigest" : "026144cea117a3aa325449e9f91f939c8f12a517d765a259d4cd148fc45f75bd",
+      "justification" : "This sorts entries whose keys are unique, so the comparator never meets a tie and the order is the same.",
+      "mutant" : "Sources\/QualityGateCore\/CheckerBudgetsConfig.swift:73:72:boundary:<="
+    },
+    {
+      "fileDigest" : "36e20364a1346ffcaf5ed74858751a97564abb076efb46601a8e9a23e14503bb",
+      "justification" : "The zero fallback never runs: whenever attributesOfItem succeeds, Foundation always supplies the size attribute as a number.",
+      "mutant" : "Sources\/QualityGateCore\/CheckerFingerprint.swift:133:55:constant:1"
+    },
+    {
+      "fileDigest" : "36e20364a1346ffcaf5ed74858751a97564abb076efb46601a8e9a23e14503bb",
+      "justification" : "The zero fallback never runs: whenever attributesOfItem succeeds, Foundation always supplies the modification date attribute.",
+      "mutant" : "Sources\/QualityGateCore\/CheckerFingerprint.swift:134:92:constant:1"
+    },
+    {
+      "fileDigest" : "13bf61b05f707d127f970f04534ea411c3c2eab65c2032d37fb02229efbac4c2",
+      "justification" : "Each checker's offset appears exactly once in the collected results, so the sort never meets a tie and the order is the same.",
+      "mutant" : "Sources\/QualityGateCore\/CheckerRunner.swift:278:47:boundary:<="
+    },
+    {
+      "fileDigest" : "7f0e76d7aecaa3c9f6ca31fb6689fd4fa07a862f5bd5bd22a377b20c3c831adb",
+      "justification" : "Each exclusion form appears at most once and every form has a distinct rank, so the sort never meets a tie.",
+      "mutant" : "Sources\/QualityGateCore\/ConfigurationExclusions.swift:336:71:boundary:<="
+    },
+    {
+      "fileDigest" : "53f55a0fda806c4418e386c2da2e136e93eba3b2dba8d67bb16105b9d687d50f",
+      "justification" : "Pulse dates are parsed from unique directory names that must round-trip exactly, so no two entries share a date and max picks the same one.",
+      "mutant" : "Sources\/QualityGateCore\/Corpus\/PulseFreshnessProbe.swift:107:49:boundary:<="
+    },
+    {
+      "fileDigest" : "16b2fe159a07f4c22ff23ff5b2b2805f32f8803473b3cd127f145f278f504301",
+      "justification" : "The count comparison only runs when the two counts differ, and there greater-than and greater-or-equal always agree.",
+      "mutant" : "Sources\/QualityGateCore\/FirstPartyDiagnostics.swift:224:52:boundary:>="
+    },
+    {
+      "fileDigest" : "16b2fe159a07f4c22ff23ff5b2b2805f32f8803473b3cd127f145f278f504301",
+      "justification" : "Origin names come from dictionary keys, so two different origins never share a name and the comparator never meets a tie.",
+      "mutant" : "Sources\/QualityGateCore\/FirstPartyDiagnostics.swift:224:88:boundary:<="
+    },
+    {
+      "fileDigest" : "d37135448d5b12358a58a7f819e43fad2e81be60e9715f422824a18d4e6f2603",
+      "justification" : "The tuples carry dictionary keys, which are unique, so no two tuples are equal and the comparator never meets a tie.",
+      "mutant" : "Sources\/QualityGateCore\/Reporters\/TerminalReporter.swift:225:42:boundary:<="
+    },
+    {
+      "fileDigest" : "40d5dfbceada9652f05bc0a1ff0ca214551d514551cead6654a3754220cec652",
+      "justification" : "The other operand of the disjunction, countsWarningsOnSkippedResults, is the constant true, so the comparison never decides the result.",
+      "mutant" : "Sources\/QualityGateCore\/RunTally.swift:54:23:equality:=="
+    },
+    {
+      "fileDigest" : "330fc3f506a46c8e8118995e48b11f421027a1ed47adeba468420571914b3c2a",
+      "justification" : "The two conditions differ only at exactly ten seconds, where both branches print 10: the rounded whole, or one hundred tenths shown as 10.",
+      "mutant" : "Sources\/QualityGateCore\/ToolRun.swift:350:21:boundary:>"
+    },
+    {
+      "fileDigest" : "a607d0d0e00f6ec972a7ecc6f5e2395d637694c4f8c1a4b4a60d02c264ea1479",
+      "justification" : "The tuples carry keys drawn from a set, which are unique, so no two tuples are equal and the comparator never meets a tie.",
+      "mutant" : "Sources\/QualityGateCore\/UnknownConfigurationKeys.swift:117:45:boundary:<="
     }
   ]
 }

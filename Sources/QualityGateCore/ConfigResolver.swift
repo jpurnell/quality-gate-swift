@@ -79,7 +79,7 @@ public struct ConfigProvenance: Sendable, Equatable {
     ///   consulted files, `(none)` marking layers with no file on disk.
     public func renderTable() -> String {
         var lines: [String] = []
-        let width = max(sections.keys.map(\.count).max() ?? 0, "Section".count) + 2
+        let width = sections.keys.map(\.count).reduce("Section".count, max) + 2
         lines.append("Section".padding(toLength: width, withPad: " ", startingAt: 0) + "Origin")
         for key in sections.keys.sorted() {
             let origin = origin(of: key)

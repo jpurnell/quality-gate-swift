@@ -173,11 +173,3 @@ private struct JSONReport: Encodable {
         }
     }
 }
-
-// MARK: - Duration Zero Extension
-
-extension Duration {
-    static var zero: Duration {
-        .seconds(0)
-    }
-}
