@@ -38,6 +38,67 @@ struct TrapPolicyTests {
         #expect(map.targetType(forFile: "/Users/x/pkg/Sources/MyLib/Chunked.swift") == .library)
     }
 
+    /// A target path matches whole directory names. `Sources/MyLib` is a string prefix of
+    /// `Sources/MyLibExtras`, and a substring match let it claim that directory's files.
+    @Test("a target does not claim a sibling directory whose name extends its own")
+    func siblingPrefixIsNotOwnership() {
+        let map = TargetTypeMap(targets: [
+            .init(name: "MyLib", type: "library", path: "Sources/MyLib"),
+        ])
+        #expect(map.target(forFile: "Sources/MyLibExtras/Helper.swift") == nil)
+        #expect(map.target(forFile: "/Users/x/pkg/Sources/MyLibExtras/Helper.swift") == nil)
+        #expect(map.target(forFile: "Sources/MyLib/Chunked.swift")?.name == "MyLib")
+    }
+
+    @Test("a directory that ends with a target's name is not that target")
+    func suffixDirectoryIsNotOwnership() {
+        let map = TargetTypeMap(targets: [
+            .init(name: "Lib", type: "library", path: "Sources/Lib"),
+        ])
+        #expect(map.target(forFile: "OtherSources/Lib/File.swift") == nil)
+        #expect(map.target(forFile: "/Users/x/pkg/Sources/Lib/File.swift")?.name == "Lib")
+    }
+
+    @Test("a sibling that extends a target's name resolves to its own target, not the shorter one")
+    func siblingResolvesToItself() {
+        let map = TargetTypeMap(targets: [
+            .init(name: "MyLib", type: "library", path: "Sources/MyLib"),
+            .init(name: "MyLibCLI", type: "executable", path: "Sources/MyLibCLI"),
+        ])
+        #expect(map.target(forFile: "Sources/MyLibCLI/main.swift")?.name == "MyLibCLI")
+        #expect(map.target(forFile: "Sources/MyLib/Chunked.swift")?.name == "MyLib")
+    }
+
+    @Test("a nested target wins over the target that contains it")
+    func nestedTargetWins() {
+        let map = TargetTypeMap(targets: [
+            .init(name: "Outer", type: "library", path: "Sources/Outer"),
+            .init(name: "Inner", type: "executable", path: "Sources/Outer/Inner"),
+        ])
+        #expect(map.target(forFile: "Sources/Outer/Inner/main.swift")?.name == "Inner")
+        #expect(map.target(forFile: "Sources/Outer/Shared.swift")?.name == "Outer")
+    }
+
+    @Test("a trailing slash or leading ./ in a target path does not change what it owns")
+    func targetPathSpellings() {
+        let map = TargetTypeMap(targets: [
+            .init(name: "A", type: "library", path: "./Sources/A/"),
+        ])
+        #expect(map.target(forFile: "Sources/A/File.swift")?.name == "A")
+        #expect(map.target(forFile: "Sources/AB/File.swift") == nil)
+    }
+
+    @Test("a target rooted at the package owns every file, below any more specific target")
+    func packageRootTarget() {
+        let map = TargetTypeMap(targets: [
+            .init(name: "Root", type: "executable", path: "."),
+            .init(name: "Lib", type: "library", path: "Sources/Lib"),
+        ])
+        #expect(map.target(forFile: "main.swift")?.name == "Root")
+        #expect(map.target(forFile: "Helpers/Format.swift")?.name == "Root")
+        #expect(map.target(forFile: "Sources/Lib/File.swift")?.name == "Lib")
+    }
+
     /// Fail strict, never lax. A file the map cannot place is treated as executable, so a
     /// resolution failure — a malformed `describe`, a path outside any target, a target type
     /// SwiftPM adds later — cannot silently relax the rule.

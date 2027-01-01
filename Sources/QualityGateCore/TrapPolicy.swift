@@ -47,12 +47,16 @@ public struct TargetTypeMap: Sendable {
         }
     }
 
-    private let targets: [Target]
+    /// Each target with its path as whole directory names: `./Sources/A/` is `Sources/A`, and
+    /// a target rooted at the package (`.` or empty) has an empty anchor.
+    private let targets: [(target: Target, anchor: String)]
 
     /// Creates a map over the package's targets.
     public init(targets: [Target]) {
         // Longest path first, so a nested target wins over its parent.
-        self.targets = targets.sorted { $0.path.count > $1.path.count }
+        self.targets = targets
+            .map { (target: $0, anchor: Self.anchor(of: $0.path)) }
+            .sorted { $0.anchor.count > $1.anchor.count }
     }
 
     /// How many targets this map holds. Exposed so a caller can tell "no targets" from
@@ -121,7 +125,18 @@ public struct TargetTypeMap: Sendable {
     /// - Parameter file: An absolute or package-relative path.
     /// - Returns: The owning target, longest matching path first.
     public func target(forFile file: String) -> Target? {
-        targets.first { file.contains($0.path) }
+        // Compared on directory boundaries: `Sources/A` owns `Sources/A/x.swift` but not
+        // `Sources/AB/x.swift` or `OtherSources/A/x.swift`. An absolute file path is matched
+        // wherever the target's directories appear in it, since the package root is not known here.
+        let bounded = "/" + file
+        return targets.first { entry in
+            entry.anchor.isEmpty || bounded.contains("/" + entry.anchor + "/")
+        }?.target
+    }
+
+    /// A target path as its directory names joined by `/`, without `.` or empty components.
+    private static func anchor(of path: String) -> String {
+        path.split(separator: "/").filter { $0 != "." }.joined(separator: "/")
     }
 }
 

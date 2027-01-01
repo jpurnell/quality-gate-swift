@@ -1,5 +1,16 @@
 ## [Unreleased]
 
+### Fixed
+
+- **A target no longer claims a directory whose name merely begins with its own.** `TargetTypeMap.target(forFile:)`
+  matched a target's path as a substring, so target `Sources/A` owned `Sources/AB/x.swift` whenever `Sources/AB` was
+  not itself a target, and `OtherSources/A/x.swift` too. The file took `A`'s type and module. For `trap-policy` that
+  could read a non-target directory as a library, which lowers a finding to a count, where an unresolved file is
+  meant to be read strictly as an executable. It also skewed the accessibility and server-surface auditors'
+  attribution. Paths now match on directory boundaries. A target path's spelling no longer matters (`./Sources/A/`
+  is `Sources/A`), and a target rooted at the package (`.`) owns every file below any more specific target. Found by
+  the QualityGateCore mutation cleanup.
+
 ### Changed
 
 - **QualityGateCore's tests now fail when its code is wrong, measured by mutation.** The first full `mutation` run
